@@ -84,8 +84,8 @@ def libzstd():
     return _lib
 
 
-def pe_section(data: bytes, want: str) -> bytes:
-    """Return one PE section's VirtualSize bytes (not the file-alignment tail)."""
+def pe_sections(data: bytes) -> list[tuple[str, bytes]]:
+    """Every PE section, VirtualSize bytes (not the file-alignment tail)."""
     if len(data) < 0x40 or data[:2] != b"MZ":
         raise InitrdError("not a PE")
     e_lfanew = struct.unpack_from("<I", data, 0x3C)[0]
@@ -95,15 +95,13 @@ def pe_section(data: bytes, want: str) -> bytes:
     nsec = struct.unpack_from("<H", data, coff + 2)[0]
     size_opt = struct.unpack_from("<H", data, coff + 16)[0]
     sec_off = coff + 20 + size_opt
-    found = None
+    out = []
     for i in range(nsec):
         off = sec_off + i * 40
         if off + 40 > len(data):
             raise InitrdError("section table truncated")
         name = data[off:off + 8].split(b"\0", 1)[0].decode("ascii", "replace")
         vsize, _va, rawsize, rawptr = struct.unpack_from("<IIII", data, off + 8)
-        if name != want:
-            continue
         if rawptr > len(data):
             raise InitrdError(f"section {name} pointer is past EOF")
         size = vsize or rawsize
@@ -111,15 +109,8 @@ def pe_section(data: bytes, want: str) -> bytes:
             size = rawsize
         if rawptr + size > len(data):
             raise InitrdError(f"section {name} exceeds the file")
-        found = data[rawptr:rawptr + size]
-    if found is None:
-        raise InitrdError(f"UKI has no {want} section")
-    return found
-
-
-def pe_section_text(data: bytes, want: str) -> str:
-    blob = pe_section(data, want)
-    return blob.split(b"\0", 1)[0].decode("utf-8", "replace")
+        out.append((name, data[rawptr:rawptr + size]))
+    return out
 
 
 def decompress_zstd_frames(blob: bytes) -> bytes:
@@ -254,31 +245,36 @@ def unpack_initrd(section: bytes) -> bytes:
     )
 
 
+def _text(blob: bytes) -> str:
+    return blob.split(b"\0", 1)[0].decode("utf-8", "replace")
+
+
 def inspect_uki(path: Path) -> dict:
     data = path.read_bytes()
-    section = pe_section(data, ".initrd")
+    sections = pe_sections(data)
+    initrds = [blob for name, blob in sections if name == ".initrd"]
+    if not initrds:
+        raise InitrdError(f"{path} has no .initrd section")
+    section = initrds[0]
     unpacked = unpack_initrd(section)
     info = classify(iter_cpio_names(unpacked))
     info["initrd_bytes"] = len(section)
-    try:
-        info["cmdline"] = pe_section_text(data, ".cmdline")
-    except InitrdError:
-        info["cmdline"] = ""
-    try:
-        info["osrel"] = pe_section_text(data, ".osrel")
-    except InitrdError:
-        info["osrel"] = ""
-    try:
-        info["uname"] = pe_section_text(data, ".uname")
-    except InitrdError:
-        info["uname"] = ""
-    try:
-        dtb = pe_section(data, ".dtbauto")
-        info["dtb_ramoops"] = b"ramoops@a9000000" in dtb and bytes.fromhex(
-            "00000000a90000000000000000200000"
-        ) in dtb
-    except InitrdError:
-        info["dtb_ramoops"] = False
+
+    def first(name: str) -> str:
+        for sec_name, blob in sections:
+            if sec_name == name:
+                return _text(blob)
+        return ""
+
+    info["cmdline"] = first(".cmdline")
+    info["osrel"] = first(".osrel")
+    info["uname"] = first(".uname")
+    reg = bytes.fromhex("00000000a90000000000000000200000")
+    info["dtb_ramoops"] = any(
+        b"ramoops@a9000000" in blob and reg in blob
+        for name, blob in sections
+        if name == ".dtbauto"
+    )
     return info
 
 

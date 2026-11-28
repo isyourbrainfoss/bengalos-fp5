@@ -522,6 +522,57 @@ GATE=$ROOT/feed/sc7280/check-uki-initrd.py
 out=$(python3 "$GATE" "$TMP/initrd-good.efi" --baseline 3 --min-percent 80)
 echo "$out" | grep -q '^OK modules=3' || fail "synthetic joined initrd did not pass: $out"
 say "synthetic adjacent frames pass the initrd gate"
+# Two .cmdline sections: --show must print the first (the default profile),
+# and ramoops may be in a later .dtbauto.
+python3 - "$TMP" "$GATE" << 'PY' || fail "profile order fixture failed"
+import struct, subprocess, sys
+from pathlib import Path
+tmp = Path(sys.argv[1])
+gate = sys.argv[2]
+uki = Path(tmp) / "initrd-good.efi"
+data = uki.read_bytes()
+# Append a second .cmdline and a ramoops .dtbauto by rebuilding from the
+# existing section table is unnecessary: call --show on a PE we construct
+# from the good initrd plus an extra debug cmdline placed after it.
+# The good UKI already has one .initrd. Re-parse and rebuild.
+e = struct.unpack_from("<I", data, 0x3C)[0]
+coff = e + 4
+nsec = struct.unpack_from("<H", data, coff + 2)[0]
+opt = struct.unpack_from("<H", data, coff + 16)[0]
+sec_off = coff + 20 + opt
+sections = []
+for i in range(nsec):
+    off = sec_off + i * 40
+    name = data[off:off+8].split(b"\0", 1)[0].decode()
+    vsize, _va, rawsize, rawptr = struct.unpack_from("<IIII", data, off + 8)
+    sections.append((name, data[rawptr:rawptr+rawsize]))
+sections.insert(0, (".cmdline", b"pstore.backend=ramoops panic=10 mem_sleep_default=s2idle\0"))
+sections.append((".cmdline", b"debug oops=panic\0"))
+sections.append((".dtbauto", b"ramoops@a9000000\0" + bytes.fromhex("00000000a90000000000000000200000")))
+dos = bytearray(128); dos[0:2] = b"MZ"; struct.pack_into("<I", dos, 0x3C, 128)
+nsec = len(sections); optb = 240
+coffb = struct.pack("<HHIIIHH", 0xAA64, nsec, 0, 0, 0, optb, 0x022)
+optional = bytearray(optb); struct.pack_into("<H", optional, 0, 0x20B)
+headers = bytes(dos) + b"PE\0\0" + coffb + bytes(optional)
+raw = len(headers) + nsec * 40
+table = bytearray(); blobs = []
+for name, blob in sections:
+    table += name.encode().ljust(8, b"\0") + struct.pack("<IIIIIIHHI", len(blob), 0x2000, len(blob), raw, 0, 0, 0, 0, 0x60000020)
+    blobs.append(blob); raw += len(blob)
+outp = tmp / "initrd-profiles.efi"
+outp.write_bytes(headers + bytes(table) + b"".join(blobs))
+r = subprocess.run([sys.executable, gate, str(outp), "--baseline", "3", "--min-percent", "80", "--show"], capture_output=True, text=True)
+if r.returncode != 0:
+    raise SystemExit(r.stdout + r.stderr)
+text = r.stdout
+cmd = next(ln for ln in text.splitlines() if ln.startswith("cmdline:"))
+if "oops=panic" in cmd or " debug" in cmd:
+    raise SystemExit("show printed the debug cmdline: " + cmd)
+if "dtb_ramoops: yes" not in text:
+    raise SystemExit("show missed ramoops in a later dtb: " + text)
+print("profile order ok")
+PY
+say "show uses the first cmdline and any ramoops dtb"
 set +e
 out=$(python3 "$GATE" "$TMP/initrd-gap.efi" --baseline 3 --min-percent 80)
 rc=$?
@@ -585,6 +636,18 @@ if [ -f "$ART_UKI/BengalOS_0.26.1124.3.efi" ] && [ -f "$ART_UKI/BengalOS_0.26.11
   [ "$rc" = 1 ] || fail "1127.1 UKI exit $rc (want 1)"
   echo "$out" | grep -q 'gap at compressed offset' || fail "1127.1 UKI did not fail on the gap: $out"
   say "1127.1 UKI fails the initrd gate"
+  if [ -f "$ART_UKI/BengalOS_0.26.1127.2.efi" ]; then
+    out=$(python3 "$GATE" "$ART_UKI/BengalOS_0.26.1127.2.efi" --baseline 59 --min-percent 80 --show)
+    echo "$out" | grep -q '^OK modules=58' || fail "1127.2 UKI did not pass with 58 modules: $out"
+    echo "$out" | grep -q 'dtb_ramoops: yes' || fail "1127.2 show missed ramoops: $out"
+    echo "$out" | grep '^cmdline:' | grep -q 'pstore.backend=ramoops' || fail "1127.2 default cmdline lacks pstore: $out"
+    echo "$out" | grep '^cmdline:' | grep -q 'oops=panic' && fail "1127.2 default cmdline has oops=panic: $out"
+    echo "$out" | grep '^cmdline:' | grep -q ' debug' && fail "1127.2 show used the debug cmdline: $out"
+    out=$("$CHECK" --tree "$FIX/mm-present" --uki "$ART_UKI/BengalOS_0.26.1127.2.efi" --only fp5-uki-initrd-modules,fp5-pstore-ramoops-image)
+    echo "$out" | grep -q 'OK: fp5-uki-initrd-modules' || fail "1127.2 carried initrd gate failed: $out"
+    echo "$out" | grep -q 'OK: fp5-pstore-ramoops-image' || fail "1127.2 pstore UKI check failed: $out"
+    say "1127.2 UKI passes the initrd gate and the pstore image check"
+  fi
 else
   echo "SKIP: 1124.3 / 1127.1 UKIs not present"
 fi
