@@ -166,7 +166,7 @@ out=$("$CHECK" --tree "$D" --version 0.26.1124.3 --kernel-uname '7.2.8-sc7280-fp
 echo "$out" | grep -q 'MISSING:' && fail "daily fixture failed: $out"
 echo "$out" | grep -q 'SKIP: fp5-volte-modules' || fail "daily fixture did not skip volte"
 echo "$out" | grep -q 'SKIP: fp5-pstore-ramoops-image' || fail "daily fixture did not skip the UKI check: $out"
-echo "$out" | grep -q 'SUMMARY: required=44 passed=10 missing=0 skipped=34' || fail "daily summary: $out"
+echo "$out" | grep -q 'SUMMARY: required=45 passed=10 missing=0 skipped=35' || fail "daily summary: $out"
 echo "$out" | grep -q 'SKIP: fp5-uki-initrd-modules' || fail "daily fixture did not skip the initrd gate: $out"
 echo "$out" | grep -q 'WARN: fp5-gnome-calls-prefer-ims' || fail "expected warn for imsd origin name: $out"
 say "daily fixture passes with volte skipped"
@@ -651,5 +651,34 @@ if [ -f "$ART_UKI/BengalOS_0.26.1124.3.efi" ] && [ -f "$ART_UKI/BengalOS_0.26.11
 else
   echo "SKIP: 1124.3 / 1127.1 UKIs not present"
 fi
+
+# usr transfers: regular files pass; a /dev/null mask fails (1127.1 black screen)
+GATE=$ROOT/feed/sc7280/check-usr-transfers.sh
+BUN=$ROOT/feed/sc7280/bundle/sysupdate.d
+U=$TMP/usrxfer
+mkdir -p "$U/etc/sysupdate.d"
+for n in 10-usr-verity-sig 11-usr-verity 12-usr 20-uki; do cp "$BUN/$n.transfer" "$U/etc/sysupdate.d/"; done
+sh "$GATE" "$BUN" > /dev/null || fail "bundle sysupdate.d fails the usr transfer gate"
+out=$("$CHECK" --tree "$FIX/mm-present" --all-scopes --only fp5-usr-transfers-live --root "$U") || fail "usr transfers live failed: $out"
+echo "$out" | grep -q 'OK: fp5-usr-transfers-live' || fail "usr transfers not OK: $out"
+for n in 10-usr-verity-sig 11-usr-verity 12-usr; do
+  M=$TMP/usrmask-$n
+  cp -a "$U" "$M"
+  rm "$M/etc/sysupdate.d/$n.transfer"
+  ln -s /dev/null "$M/etc/sysupdate.d/$n.transfer"
+  set +e
+  out=$("$CHECK" --tree "$FIX/mm-present" --all-scopes --only fp5-usr-transfers-live --root "$M"); rc=$?
+  gout=$(sh "$GATE" "$M/etc/sysupdate.d" 2>&1); grc=$?
+  set -e
+  [ "$rc" = 1 ] || fail "carried-fixes accepted masked $n (rc $rc): $out"
+  [ "$grc" = 1 ] || fail "check-usr-transfers accepted masked $n"
+  echo "$gout" | grep -q "CHECK_FAILED: $n.transfer is a symlink" || fail "gate message for $n: $gout"
+  rm -rf "$M"
+done
+set +e
+mkdir -p "$TMP/usrmiss"; sh "$GATE" "$TMP/usrmiss" > /dev/null 2>&1; grc=$?
+set -e
+[ "$grc" = 1 ] || fail "check-usr-transfers accepted an empty dir"
+say "usr transfers: masked, missing, or symlinked fails; regular passes"
 
 echo "ALL TESTS PASSED"

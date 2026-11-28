@@ -965,7 +965,7 @@ are absent.
 ### `fp5-uki-initrd-modules`
 
 - **Name:** UKI initrd unpacks the kernel-modules archive
-- **Why:** 0.26.1127.1 booted with a black screen. The kernel-modules initrd was built and is the second zstd frame of the UKI (dm-verity, dm-bufio, panel-raydium-rm692e5, modules.dep), but ukify padded the base frame to 4 bytes with a NUL because its compressed length was not a multiple of 4. zstdcat stops at that byte, so the modules never appear. The cmdline needs `usr=signed`, which needs dm-verity from that archive. The split `kernel-modules-initrd` artifact can look fine while `.initrd` does not.
+- **Why:** Hygiene gate, not the cause of the 0.26.1127.1 black screen (corrected 28 Nov 18:00). ukify pads each `--initrd` to 4 bytes with a NUL. The kernel's `unpack_to_rootfs` skips it, so the modules were loaded; zstdcat and strict auditors stop there, which made the archive look missing. The image build now joins the initrds, and this check keeps the `.initrd` auditable. The real cause was the masked usr transfers: see `fp5-usr-transfers-live`.
 - **Branch / commit:** `fix/fp5-1127.2-initrd-gate`
 - **Where:** UKI `.initrd`, via `feed/sc7280/check-uki-initrd.py`. `feed/sc7280/stage-release.sh` runs it before publish, including on `--dry-run`.
 - **Upstreamable:** no. The image build joins the compressed initrds and passes one `--initrd`, so ukify does not insert the NUL. This check is the gate.
@@ -973,6 +973,18 @@ are absent.
 - **Required:** yes
 - **Phone 2026-11-26:** missing
 - **Check:** Decompress `.initrd` as adjacent zstd frames. A gap fails. The cpio must contain `modules.dep`, `dm-verity`, and `panel-raydium-rm692e5`, and the `.ko` count must be at least 80% of 59 (the 0.26.1124.3 UKI). 58 passes. The checker does not skip NULs.
+
+### `fp5-usr-transfers-live`
+
+- **Name:** usr, usr-verity, usr-verity-sig and UKI transfers are live
+- **Why:** 0.26.1127.1 booted black. `/etc/sysupdate.d/10/11/12` were symlinks to `/dev/null`; `cp -a` wrote the bundle transfers through them, so systemd-sysupdate installed the UKI and sysexts but no usr. The UKI then waited for `BengalOS-0.26.1127.1`, which did not exist. Unmasked on the phone 28 Nov 18:08.
+- **Branch / commit:** `fix/fp5-usr-transfer-gate`
+- **Where:** `/etc/sysupdate.d/10-usr-verity-sig.transfer`, `11-usr-verity.transfer`, `12-usr.transfer`, `20-uki.transfer`. Offline: `feed/sc7280/check-usr-transfers.sh` on `feed/sc7280/bundle/sysupdate.d` in `stage-release.sh`; on the phone the same script runs in `apply.sh`, which also requires `systemd-sysupdate list <version>` to show usr/usr-verity/usr-verity-sig before `update`, and the `BengalOS-<version>`, `-v`, `-vs` labels after.
+- **Upstreamable:** no. Local update-bundle policy.
+- **Scope:** on-device (checked by --online, and by --all-scopes)
+- **Required:** yes
+- **Phone 2026-11-26:** missing
+- **Check:** Each file is a regular file (a `/dev/null` mask fails) and names its partition type and `.raw.xz` / `.efi.xz` source.
 
 ### `pstore-plain`
 

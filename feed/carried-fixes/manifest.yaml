@@ -1276,7 +1276,7 @@ items:
 
   - id: fp5-uki-initrd-modules
     name: "UKI initrd unpacks the kernel-modules archive"
-    why: "0.26.1127.1 booted black. The kernel-modules initrd was built (dm-verity, panel-raydium-rm692e5, modules.dep) and embedded as the second zstd frame, but ukify padded the base frame to 4 bytes with one NUL. zstdcat stops at that byte, so the modules archive is not unpacked. The split kernel-modules-initrd artifact can look complete while the UKI .initrd does not. The cmdline needs usr=signed, which needs dm-verity in the initrd."
+    why: "Hygiene gate, not the 1127.1 root cause. ukify pads each --initrd to 4 bytes with NUL; the kernel unpack_to_rootfs skips that NUL, but zstdcat and strict tools stop there, so the modules archive cannot be audited. The image build joins the initrds into one --initrd and this check requires adjacent zstd frames plus dm-verity, panel-raydium-rm692e5 and modules.dep. The 1127.1 black screen was the masked usr transfers (see fp5-usr-transfers-live)."
     branch: "fix/fp5-1127.2-initrd-gate"
     commit: ""
     where: "UKI .initrd, checked by feed/sc7280/check-uki-initrd.py"
@@ -1298,6 +1298,39 @@ items:
           - "modules.dep"
           - "dm-verity"
           - "panel-raydium-rm692e5"
+
+  - id: fp5-usr-transfers-live
+    name: "usr, usr-verity, usr-verity-sig and UKI transfers are live"
+    why: "0.26.1127.1 booted black because /etc/sysupdate.d/10/11/12 were symlinks to /dev/null. cp -a wrote the bundle transfers through the symlinks into /dev/null, so systemd-sysupdate installed the UKI and sysexts but no usr, and the UKI waited for a BengalOS-0.26.1127.1 partition that did not exist. Unmasked on the phone 28 Nov 18:08."
+    branch: "fix/fp5-usr-transfer-gate"
+    commit: ""
+    where: "/etc/sysupdate.d/10-usr-verity-sig.transfer, 11-usr-verity.transfer, 12-usr.transfer, 20-uki.transfer; gated by feed/sc7280/check-usr-transfers.sh in stage-release.sh and the phone bundle apply.sh"
+    upstreamable: no
+    upstreamable_reason: "Local update-bundle policy."
+    scope: on-device
+    required: true
+    status_on_phone_20261126: missing
+    note: "classify_stat follows the symlink, so a /dev/null mask is not a regular file and fails. stage-release.sh checks feed/sc7280/bundle/sysupdate.d offline with the same rules."
+    checks:
+      - kind: text
+        path: /etc/sysupdate.d/10-usr-verity-sig.transfer
+        contains:
+          - "MatchPartitionType=usr-verity-sig"
+          - "usr-verity-sig.raw.xz"
+      - kind: text
+        path: /etc/sysupdate.d/11-usr-verity.transfer
+        contains:
+          - "MatchPartitionType=usr-verity\n"
+          - "usr-verity.raw.xz"
+      - kind: text
+        path: /etc/sysupdate.d/12-usr.transfer
+        contains:
+          - "MatchPartitionType=usr\n"
+          - "usr.raw.xz"
+      - kind: text
+        path: /etc/sysupdate.d/20-uki.transfer
+        contains:
+          - "efi.xz"
 
   - id: pstore-plain
     name: "pstore plain note"

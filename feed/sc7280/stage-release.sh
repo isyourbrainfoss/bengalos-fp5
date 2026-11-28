@@ -3,6 +3,8 @@
 #
 #   feed/sc7280/stage-release.sh --version 0.26.1127.1 \
 #       --image-dir DIR --sysext-dir DIR --uki FILE [--usr-tree DIR] [--out DIR]
+#       [--transfers DIR]   phone bundle sysupdate.d (default feed/sc7280/bundle/sysupdate.d)
+#       [--feed-sums FILE]  live SHA256SUMS fetched by the caller (offline --dry-run)
 #
 # --dry-run is the default. It builds the release directory (xz assets and a
 # SHA256SUMS merged with the current fp5-feed index) and runs the gates.
@@ -27,6 +29,8 @@ IMAGE_DIR=
 SYSEXT_DIR=
 UKI=
 USR_TREE=
+TRANSFERS=
+FEED_SUMS=
 OUT=
 MODE=dry-run
 
@@ -37,6 +41,8 @@ while [ $# -gt 0 ]; do
     --sysext-dir) SYSEXT_DIR=$2; shift;;
     --uki) UKI=$2; shift;;
     --usr-tree) USR_TREE=$2; shift;;
+    --transfers) TRANSFERS=$2; shift;;
+    --feed-sums) FEED_SUMS=$2; shift;;
     --out) OUT=$2; shift;;
     --dry-run) MODE=dry-run;;
     --publish) MODE=publish;;
@@ -50,6 +56,9 @@ fail() { echo "CHECK_FAILED: $*" >&2; exit 1; }
 [ -n "$VERSION" ] && [ -n "$IMAGE_DIR" ] && [ -n "$SYSEXT_DIR" ] && [ -n "$UKI" ] || fail "need --version --image-dir --sysext-dir --uki"
 [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "bad version $VERSION"
 [ -f "$UKI" ] || fail "UKI missing: $UKI"
+# The phone bundle's sysupdate.d (what apply.sh installs into /etc/sysupdate.d).
+# Default: the copy kept in this repo.
+TRANSFERS=${TRANSFERS:-$HERE/bundle/sysupdate.d}
 OUT=${OUT:-$REPO_ROOT/../staging/$VERSION}
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
@@ -105,6 +114,9 @@ for a in "${ASSETS[@]}"; do
   [ "$sz" -lt "$LIMIT" ] || fail "$a is $sz bytes, GitHub limit is 2 GiB"
 done
 
+echo "== usr transfer gate (usr, usr-verity, usr-verity-sig, UKI live; no /dev/null masks)"
+sh "$HERE/check-usr-transfers.sh" "$TRANSFERS" || fail "phone transfers would install a UKI without usr"
+
 echo "== UKI initrd gate (strict zstd, no NUL between frames)"
 python3 "$HERE/check-uki-initrd.py" "$UKI" --baseline 59 --min-percent 80 \
   || fail "UKI initrd is missing kernel modules"
@@ -123,9 +135,18 @@ fi
 echo "== reviewed-carry allowlist test"
 sh "$REPO_ROOT/feed/auto/tests/carry-reviewed.sh" || fail "carry allowlist test failed"
 
-echo "== download current fp5-feed SHA256SUMS"
-code=$(curl -sSL --retry 3 -o "$OUT/SHA256SUMS.current" -w '%{http_code}' "$FEED_URL/SHA256SUMS") || fail "cannot fetch feed SHA256SUMS"
-[ "$code" = 200 ] || fail "feed SHA256SUMS http $code"
+if [ -n "$FEED_SUMS" ]; then
+  # Offline dry run (e.g. in fp5-official-tools with --network none): the caller
+  # fetched the live index. Publish always re-downloads it.
+  [ "$MODE" = dry-run ] || fail "--feed-sums is for --dry-run only"
+  echo "== current fp5-feed SHA256SUMS from $FEED_SUMS (offline)"
+  [ -s "$FEED_SUMS" ] || fail "feed sums file missing: $FEED_SUMS"
+  cp "$FEED_SUMS" "$OUT/SHA256SUMS.current"
+else
+  echo "== download current fp5-feed SHA256SUMS"
+  code=$(curl -sSL --retry 3 -o "$OUT/SHA256SUMS.current" -w '%{http_code}' "$FEED_URL/SHA256SUMS") || fail "cannot fetch feed SHA256SUMS"
+  [ "$code" = 200 ] || fail "feed SHA256SUMS http $code"
+fi
 # Keep every existing name. Add the new assets. Two hashes for one name fail.
 (cd "$OUT" && sha256sum "${ASSETS[@]}" > SHA256SUMS.part)
 # Same name with two different hashes is a conflict. The same hash twice is one entry.

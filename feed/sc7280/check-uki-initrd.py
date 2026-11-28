@@ -8,7 +8,9 @@ bytes with 0x00. When the base initrd is zstd and its length is not a
 multiple of 4, that byte sits in front of the kernel-modules frame. zstdcat
 stops there ("Unknown frame descriptor") and the modules archive is invisible.
 0.26.1127.1 is that UKI: the split kernel-modules-initrd artifact is fine,
-and the second frame inside .initrd matches it, but one 0x00 hides it.
+and the second frame inside .initrd matches it, but one 0x00 hides it from
+auditors. The kernel skips the NUL, so this was NOT the 1127.1 black screen
+(that was the masked usr transfers); the gate keeps .initrd auditable.
 
 This checker does not skip NULs the way the kernel's unpack_to_rootfs does.
 A kernel-style skip would accept 0.26.1127.1. The gate must not.
