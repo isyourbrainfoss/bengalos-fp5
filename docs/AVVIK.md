@@ -1,7 +1,7 @@
 # FP5 BengalOS – avviksdokument (ikke-standard oppsett)
 
 Telefon: lab-FP5, maskin «phosh» (bruker fp5), BengalOS fra intern UFS (A/B via systemd-sysupdate fra isyourbrainfoss/bengalos-fp5 fp5-feed).
-Sist oppdatert: 28. nov 2026 kl. 20:54 (norsk tid, Europe/Oslo). Nye avvik legges øverst i sin seksjon.
+Sist oppdatert: 28. nov 2026 kl. 21:05 (norsk tid, Europe/Oslo). Nye avvik legges øverst i sin seksjon.
 Prinsipp: alt som avviker fra offisiell BengalOS står her med plassering, hvorfor og hvordan det fjernes.
 
 ## 1. Bil / Tesla (Bluetooth)
@@ -675,3 +675,15 @@ UKI-hovedprofilen har 1124.3-kjørelinjen pluss `pstore.backend=ramoops panic=10
 **Grok Build:** jobben `20261128-171223-54792` (gammel initrd-teori) var allerede ferdig 18:12:44, ikke stoppet.
 
 Samtaler/VoLTE, dvale, Waydroid-bruk og cover i bilen krever Kristians ja.
+
+## 2026-11-28 21:00 — 1124.3 svart skjerm: fase 1 (lesing) og fase 2 (ett run0, bare lesing) (Kristians «nå» t1143u)
+
+**Fase 2 (21:59 Europe/Oslo, ett run0, ingen retry):** `/home/fp5/fp5-phase2/phase2-readonly.sh` (sha `f20fa8c3…`). Bare lesing: ingen mount, ingen fsck-reparasjon, ingen skriving, pstore bare listet (tom, ikke lest/tømt), pmsg-ramoops urørt. Ingen endring på telefonen utover selve skriptfilen og midlertidige filer i `/tmp`.
+
+**Funn ESP (`/dev/loop0p1`, FAT32):** FAT1 = FAT2, 0 dårlige klynger, FAT[1] clean/no-hw-error satt (boot-sektorens dirty-bit er på bare fordi den er montert rw nå). Ingen FAT-feil i kjernelogg i noen av de siste fire bootene. ESP inneholder `BengalOS_0.26.1127.2_arm64.efi`, `BengalOS_0.26.1124.3_arm64.efi` (begge uten teller = godkjent) og `fp5-fallback-bos1113-plain.efi`; sd-boot `262.2…nb20261128` på `BOOTAA64.EFI` og `systemd-bootaa64.efi`, forrige i `systemd-boot-fallbackaa64.efi`. GPT: p2–p4 = 1127.2, p5–p7 = 1124.3. **1124.3-UKI er byte-lik** (sha `11bb6b5a…`) med den som er registrert 28.11 11:28, 19:30 og som startet fint 10:36 og 16:52.
+
+**Funn oppstart:** Den demoterte 1127.1-UKI-en het `BengalOS_0.26.1127.1_arm64+0-4.efi` (0 forsøk igjen, 4 gjort), og dagens 1127.2 hadde `+1-2` (to forsøk) før den ble godkjent: `systemd-bless-boot` «Boot attempt counter is at 2». Forrige boot (1124.3) stoppet 20:39:08, men kjernen startet først ca. 20:43:20 (opptid 1015 s kl. 21:00:18): ca. 4 min mellom nedstengning og vellykket oppstart, som passer med ett mislykket første forsøk uten journal. 1124.3 den 25.11 23:48 (første boot, teller 1) og 28.11 10:36 startet på første forsøk. Rebootene 15:59 og 20:39 var begge `systemctl reboot` etter en stor oppdatering; ingen feil i nedstengningslogg i noen av dem.
+
+**Beste forklaring (ikke bevist):** Ikke ESP-korrupsjon, ikke endret 1124.3-UKI, ikke manglende `/usr` i 1124.3. Svart skjerm uten journal betyr feil før root monteres. Det ser ut som en periodisk tidlig oppstartsfeil etter omstart gjennom den vanlige kjeden (ABL → intern U-Boot → sd-boot → UKI) som forsvinner ved nytt forsøk (strømsyklus) eller når U-Boot kjøres fra RAM via `fastboot boot`. 1127.1 hadde i tillegg sin egen feil (ingen `/usr`). At 1124.3 også ble svart 15:59 kan dermed være denne periodiske feilen, ikke 1127.1-innholdet. Må bekreftes ved å se på neste omstarter (teller i `bootctl list`, tid mellom stopp og kjernestart) og helst med USB-konsoll.
+
+**Ikke gjort:** ingen skriving, ingen omstart, ingen oppdatering av ESP-filer.
