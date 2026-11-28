@@ -17,3 +17,8 @@ Gates in `apply.sh` (added 28 Nov 2026 after the 0.26.1127.1 black screen):
    and the previous slot label and UKI bytes are unchanged.
 
 `stage-release.sh` runs the same transfer gate on `bundle/sysupdate.d`.
+
+Waydroid: `waydroid.transfer` stays masked on the phone (`apply.sh` re-masks
+it with volte and dev). The version-locked `BengalOS-waydroid-sysext_<version>.raw`
+ships in the bundle (`waydroid/`, not in git), is sha256-checked before any
+write, and is placed in `/var/lib/extensions` after a successful update.

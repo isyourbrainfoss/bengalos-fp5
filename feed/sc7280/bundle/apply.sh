@@ -42,6 +42,15 @@ SYSUPDATE=$(command -v systemd-sysupdate 2>/dev/null || true)
 [ -x "$SYSUPDATE" ] || { say "systemd-sysupdate not found"; exit 1; }
 say "sysupdate binary $SYSUPDATE"
 
+# waydroid.transfer stays masked on this phone (Waydroid sysext was placed by
+# hand since 25.11), so sysupdate will not fetch it. The sysext is version-
+# locked (VERSION_ID), so ship the published 1127.2 raw in the bundle and
+# place it after a successful update. Verify it before any write.
+WD=BengalOS-waydroid-sysext_${VER}.raw
+WD_SHA=cce4321aa3a02b31d1e542d5487db48074c714182955b33681cda9ab4d8ee959
+got=$(sha256sum "$DIR/waydroid/$WD" 2>/dev/null | awk '{print $1}')
+[ "$got" = "$WD_SHA" ] || { say "bundle $WD missing or sha256 mismatch"; exit 1; }
+
 # Backup the live transfer dir and the ESP loader names. rollback.sh restores
 # only the transfer dir. It does not delete a slot or a UKI.
 mkdir -p "$BAK/sysupdate.d"
@@ -124,9 +133,10 @@ done
 cp -a "$DIR/sysupdate.d/." /etc/sysupdate.d/
 sh "$DIR/check-usr-transfers.sh" /etc/sysupdate.d >> "$LOG" 2>&1 || { say "usr transfer gate failed (see log); nothing downloaded"; exit 1; }
 say "usr transfers live"
-# The running image still has these masks. Keep them even if a copy missed.
+# The running image still has these masks (volte, dev, waydroid). Keep them even if a copy missed.
 ln -sfn /dev/null /etc/sysupdate.d/30-fp5-volte-modules.transfer
 ln -sfn /dev/null /etc/sysupdate.d/dev.transfer
+ln -sfn /dev/null /etc/sysupdate.d/waydroid.transfer
 
 say "systemd-sysupdate list"
 rm -f "$BAK/list.raw"
@@ -217,6 +227,15 @@ for suf in "" -v -vs; do
 done
 printf '%s\n' "$labels" | grep -qx "BengalOS-${PREV}" || { say "previous usr slot label missing"; exit 1; }
 say "slots new=present previous=present"
+
+install -m 0444 "$DIR/waydroid/$WD" "/var/lib/extensions/.$WD.tmp"
+mv -f "/var/lib/extensions/.$WD.tmp" "/var/lib/extensions/$WD"
+cat >> "$BAK/rollback.sh" << EOF
+# waydroid sysext placed by apply.sh (not by sysupdate)
+rm -f "/var/lib/extensions/$WD"
+echo ROLLBACK_WAYDROID_OK
+EOF
+say "waydroid sysext $VER placed (transfer stays masked)"
 
 ext=0
 for name in \
