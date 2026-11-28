@@ -166,7 +166,8 @@ out=$("$CHECK" --tree "$D" --version 0.26.1124.3 --kernel-uname '7.2.8-sc7280-fp
 echo "$out" | grep -q 'MISSING:' && fail "daily fixture failed: $out"
 echo "$out" | grep -q 'SKIP: fp5-volte-modules' || fail "daily fixture did not skip volte"
 echo "$out" | grep -q 'SKIP: fp5-pstore-ramoops-image' || fail "daily fixture did not skip the UKI check: $out"
-echo "$out" | grep -q 'SUMMARY: required=43 passed=10 missing=0 skipped=33' || fail "daily summary: $out"
+echo "$out" | grep -q 'SUMMARY: required=44 passed=10 missing=0 skipped=34' || fail "daily summary: $out"
+echo "$out" | grep -q 'SKIP: fp5-uki-initrd-modules' || fail "daily fixture did not skip the initrd gate: $out"
 echo "$out" | grep -q 'WARN: fp5-gnome-calls-prefer-ims' || fail "expected warn for imsd origin name: $out"
 say "daily fixture passes with volte skipped"
 
@@ -437,5 +438,155 @@ set -e
 cp "$V/var/lib/y/obexd-0.26.1124.3" "$V/var/lib/y/obexd-0.26.1127.1"
 out=$("$CHECK" --manifest "$TMP/ver.yaml" --tree "$V" --all-scopes --root "$V") || fail "per-version obexd failed: $out"
 say "\${VERSION_ID} paths follow the running image"
+
+# --- UKI initrd gate: synthetic cpio, then the real 1124.3 / 1127.1 UKIs ---
+python3 - "$TMP" "$ROOT" << 'PY' || fail "could not build synthetic initrd UKIs"
+import ctypes, struct, sys
+from pathlib import Path
+tmp = Path(sys.argv[1])
+
+def zstd_compress(data):
+    lib = ctypes.CDLL("libzstd.so.1")
+    lib.ZSTD_compressBound.argtypes = [ctypes.c_size_t]
+    lib.ZSTD_compressBound.restype = ctypes.c_size_t
+    lib.ZSTD_compress.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
+    lib.ZSTD_compress.restype = ctypes.c_size_t
+    lib.ZSTD_isError.argtypes = [ctypes.c_size_t]
+    lib.ZSTD_isError.restype = ctypes.c_uint
+    src = ctypes.create_string_buffer(data)
+    bound = lib.ZSTD_compressBound(len(data))
+    dst = ctypes.create_string_buffer(bound)
+    n = lib.ZSTD_compress(dst, bound, src, len(data), 3)
+    if lib.ZSTD_isError(n):
+        raise SystemExit("zstd compress failed")
+    return dst.raw[:n]
+
+def newc(files):
+    out = bytearray()
+    def add(name, data, mode):
+        name_b = name.encode() + b"\0"
+        fields = [0, mode, 0, 0, 1, 0, len(data), 0, 0, 0, 0, len(name_b), 0]
+        out.extend(b"070701" + "".join(f"{f:08X}" for f in fields).encode())
+        out.extend(name_b)
+        while len(out) % 4:
+            out.append(0)
+        out.extend(data)
+        while len(out) % 4:
+            out.append(0)
+    add(".", b"", 0o040755)
+    for name, data in files:
+        add(name, data, 0o100644)
+    add("TRAILER!!!", b"", 0)
+    return bytes(out)
+
+def pe(sections):
+    dos = bytearray(128)
+    dos[0:2] = b"MZ"
+    struct.pack_into("<I", dos, 0x3C, 128)
+    nsec = len(sections)
+    opt = 240
+    coff = struct.pack("<HHIIIHH", 0xAA64, nsec, 0, 0, 0, opt, 0x022)
+    optional = bytearray(opt)
+    struct.pack_into("<H", optional, 0, 0x20B)
+    headers = bytes(dos) + b"PE\0\0" + coff + bytes(optional)
+    raw = len(headers) + nsec * 40
+    table = bytearray()
+    blobs = []
+    for name, data in sections:
+        nb = name.encode().ljust(8, b"\0")
+        table += nb + struct.pack("<IIIIIIHHI", len(data), 0x2000, len(data), raw, 0, 0, 0, 0, 0x60000020)
+        blobs.append(data)
+        raw += len(data)
+    return headers + bytes(table) + b"".join(blobs)
+
+kver = "usr/lib/modules/7.2.8-sc7280-fp5+"
+mods = [
+    (f"{kver}/modules.dep", b"dm-verity.ko.zst:\n"),
+    (f"{kver}/kernel/drivers/md/dm-verity.ko.zst", b"ko"),
+    (f"{kver}/kernel/drivers/md/dm-bufio.ko.zst", b"ko"),
+    (f"{kver}/kernel/drivers/gpu/drm/panel/panel-raydium-rm692e5.ko.zst", b"ko"),
+]
+base = zstd_compress(newc([("usr/lib/firmware/qcom/a.bin", b"fw")]))
+mods_frame = zstd_compress(newc(mods))
+# One NUL between frames, whatever the base length mod 4 is. That is the
+# 1127.1 failure mode: zstdcat stops and the modules archive is invisible.
+good = pe([(".initrd", base + mods_frame)])
+gapped = pe([(".initrd", base + b"\x00" + mods_frame)])
+empty = pe([(".initrd", base)])
+(tmp / "initrd-good.efi").write_bytes(good)
+(tmp / "initrd-gap.efi").write_bytes(gapped)
+(tmp / "initrd-empty.efi").write_bytes(empty)
+print(f"synthetic base={len(base)} mods={len(mods_frame)}")
+PY
+GATE=$ROOT/feed/sc7280/check-uki-initrd.py
+out=$(python3 "$GATE" "$TMP/initrd-good.efi" --baseline 3 --min-percent 80)
+echo "$out" | grep -q '^OK modules=3' || fail "synthetic joined initrd did not pass: $out"
+say "synthetic adjacent frames pass the initrd gate"
+set +e
+out=$(python3 "$GATE" "$TMP/initrd-gap.efi" --baseline 3 --min-percent 80)
+rc=$?
+set -e
+[ "$rc" = 1 ] || fail "gapped initrd exit $rc"
+echo "$out" | grep -q 'gap at compressed offset' || fail "gapped initrd did not name the gap: $out"
+say "synthetic NUL between zstd frames fails the initrd gate"
+set +e
+out=$(python3 "$GATE" "$TMP/initrd-empty.efi" --baseline 3 --min-percent 80)
+rc=$?
+set -e
+[ "$rc" = 1 ] || fail "empty initrd exit $rc"
+echo "$out" | grep -q 'modules=0' || fail "empty initrd did not report 0 modules: $out"
+echo "$out" | grep -q 'modules.dep' || fail "empty initrd did not name modules.dep: $out"
+say "synthetic initrd with no modules fails the initrd gate"
+cat > "$TMP/initrd.yaml" << 'EOF'
+schema: 1
+items:
+  - id: fp5-uki-initrd-modules
+    name: "initrd"
+    why: "test"
+    where: "test"
+    upstreamable: no
+    scope: image
+    profiles:
+      - daily
+    required: true
+    needs_uki: true
+    status_on_phone_20261126: missing
+    checks:
+      - kind: uki-initrd
+        baseline: 3
+        min_percent: 80
+        require:
+          - "modules.dep"
+          - "dm-verity"
+          - "panel-raydium-rm692e5"
+EOF
+out=$("$CHECK" --manifest "$TMP/initrd.yaml" --tree "$FIX/mm-present" --uki "$TMP/initrd-good.efi" --only fp5-uki-initrd-modules)
+echo "$out" | grep -q 'OK: fp5-uki-initrd-modules' || fail "carried-fixes did not pass the synthetic UKI: $out"
+set +e
+out=$("$CHECK" --manifest "$TMP/initrd.yaml" --tree "$FIX/mm-present" --uki "$TMP/initrd-gap.efi" --only fp5-uki-initrd-modules)
+rc=$?
+set -e
+[ "$rc" = 1 ] || fail "carried-fixes gapped UKI exit $rc"
+echo "$out" | grep -q 'MISSING: fp5-uki-initrd-modules' || fail "carried-fixes did not fail the gap: $out"
+echo "$out" | grep -q 'gap at compressed offset' || fail "carried-fixes gap message missing: $out"
+out=$("$CHECK" --tree "$FIX/mm-present" --only fp5-uki-initrd-modules)
+echo "$out" | grep -q 'SKIP: fp5-uki-initrd-modules' || fail "initrd gate did not skip without --uki: $out"
+say "carried-fixes uki-initrd passes a join, fails a gap, skips without --uki"
+
+ART_UKI=/home/kb/repos/grok_build/fp5/internal-install/upstream-sc7280/artifacts
+if [ -f "$ART_UKI/BengalOS_0.26.1124.3.efi" ] && [ -f "$ART_UKI/BengalOS_0.26.1127.1.efi" ]; then
+  out=$(python3 "$GATE" "$ART_UKI/BengalOS_0.26.1124.3.efi" --baseline 59 --min-percent 80)
+  echo "$out" | grep -q '^OK modules=59' || fail "1124.3 UKI did not pass: $out"
+  say "1124.3 UKI passes the initrd gate"
+  set +e
+  out=$(python3 "$GATE" "$ART_UKI/BengalOS_0.26.1127.1.efi" --baseline 59 --min-percent 80)
+  rc=$?
+  set -e
+  [ "$rc" = 1 ] || fail "1127.1 UKI exit $rc (want 1)"
+  echo "$out" | grep -q 'gap at compressed offset' || fail "1127.1 UKI did not fail on the gap: $out"
+  say "1127.1 UKI fails the initrd gate"
+else
+  echo "SKIP: 1124.3 / 1127.1 UKIs not present"
+fi
 
 echo "ALL TESTS PASSED"

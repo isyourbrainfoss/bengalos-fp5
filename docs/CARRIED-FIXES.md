@@ -962,6 +962,18 @@ are absent.
 - **Phone 2026-11-26:** missing
 - **Check:** Pass `--uki` (and `--tree` of the extracted usr when you have one). The default cmdline has the three tokens and not the forbidden ones. One `.dtbauto` contains `ramoops@a9000000` and the reg cells for 0xa9000000 size 0x200000. The kernel config has PSTORE_RAM/CONSOLE/PMSG, PM_DEBUG, PM_SLEEP_DEBUG, REED_SOLOMON, and EFI_VARS_PSTORE_DEFAULT_DISABLE built in.
 
+### `fp5-uki-initrd-modules`
+
+- **Name:** UKI initrd unpacks the kernel-modules archive
+- **Why:** 0.26.1127.1 booted with a black screen. The kernel-modules initrd was built and is the second zstd frame of the UKI (dm-verity, dm-bufio, panel-raydium-rm692e5, modules.dep), but ukify padded the base frame to 4 bytes with a NUL because its compressed length was not a multiple of 4. zstdcat stops at that byte, so the modules never appear. The cmdline needs `usr=signed`, which needs dm-verity from that archive. The split `kernel-modules-initrd` artifact can look fine while `.initrd` does not.
+- **Branch / commit:** `fix/fp5-1127.2-initrd-gate`
+- **Where:** UKI `.initrd`, via `feed/sc7280/check-uki-initrd.py`. `feed/sc7280/stage-release.sh` runs it before publish, including on `--dry-run`.
+- **Upstreamable:** no. The image build joins the compressed initrds and passes one `--initrd`, so ukify does not insert the NUL. This check is the gate.
+- **Scope:** image (profiles: feed, daily). Needs `--uki`. Without it the check is skipped out loud.
+- **Required:** yes
+- **Phone 2026-11-26:** missing
+- **Check:** Decompress `.initrd` as adjacent zstd frames. A gap fails. The cpio must contain `modules.dep`, `dm-verity`, and `panel-raydium-rm692e5`, and the `.ko` count must be at least 80% of 59 (the 0.26.1124.3 UKI). 58 passes. The checker does not skip NULs.
+
 ### `pstore-plain`
 
 - **Name:** pstore plain note

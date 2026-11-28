@@ -1274,6 +1274,31 @@ items:
           - "CONFIG_REED_SOLOMON=y"
           - "CONFIG_EFI_VARS_PSTORE_DEFAULT_DISABLE=y"
 
+  - id: fp5-uki-initrd-modules
+    name: "UKI initrd unpacks the kernel-modules archive"
+    why: "0.26.1127.1 booted black. The kernel-modules initrd was built (dm-verity, panel-raydium-rm692e5, modules.dep) and embedded as the second zstd frame, but ukify padded the base frame to 4 bytes with one NUL. zstdcat stops at that byte, so the modules archive is not unpacked. The split kernel-modules-initrd artifact can look complete while the UKI .initrd does not. The cmdline needs usr=signed, which needs dm-verity in the initrd."
+    branch: "fix/fp5-1127.2-initrd-gate"
+    commit: ""
+    where: "UKI .initrd, checked by feed/sc7280/check-uki-initrd.py"
+    upstreamable: no
+    upstreamable_reason: "The pad is ukify joining two compressed initrds. The image build joins them first and passes one --initrd. This check stops a gapped UKI from being staged."
+    scope: image
+    profiles:
+      - feed
+      - daily
+    required: true
+    needs_uki: true
+    status_on_phone_20261126: missing
+    note: "Baseline 59 is the .ko count in BengalOS_0.26.1124.3.efi. min_percent 80 still allows 58 (reed_solomon built-in on 7.2.8-fp5.2). 0.26.1127.1 fails on the NUL gap. Skipped when --uki is not passed."
+    checks:
+      - kind: uki-initrd
+        baseline: 59
+        min_percent: 80
+        require:
+          - "modules.dep"
+          - "dm-verity"
+          - "panel-raydium-rm692e5"
+
   - id: pstore-plain
     name: "pstore plain note"
     why: "Listed in AVVIK section 4 as a pointer, not a file this check can see."

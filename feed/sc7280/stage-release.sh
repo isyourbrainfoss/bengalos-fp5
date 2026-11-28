@@ -105,6 +105,10 @@ for a in "${ASSETS[@]}"; do
   [ "$sz" -lt "$LIMIT" ] || fail "$a is $sz bytes, GitHub limit is 2 GiB"
 done
 
+echo "== UKI initrd gate (strict zstd, no NUL between frames)"
+python3 "$HERE/check-uki-initrd.py" "$UKI" --baseline 59 --min-percent 80 \
+  || fail "UKI initrd is missing kernel modules"
+
 echo "== carried-fixes (daily, sysext dir + UKI)"
 CHECK=$REPO_ROOT/scripts/check-carried-fixes
 [ -x "$CHECK" ] || fail "missing $CHECK"

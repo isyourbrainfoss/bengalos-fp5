@@ -983,6 +983,32 @@ def check_uki_dtb(check, ctx):
     return "missing", "no .dtbauto contains the ramoops node at 0xa9000000 (2 MiB)", None
 
 
+def check_uki_initrd(check, ctx):
+    """Strict zstd unpack of the UKI .initrd. A NUL between frames fails."""
+    if ctx.uki is None:
+        return "missing", "uki not given", None
+    script = Path(__file__).resolve().parent.parent / "sc7280" / "check-uki-initrd.py"
+    if not script.is_file():
+        return "missing", f"initrd gate missing: {script}", None
+    baseline = int(check.get("baseline") or 59)
+    percent = int(check.get("min_percent") or 80)
+    cmd = [
+        sys.executable, str(script), str(ctx.uki),
+        "--baseline", str(baseline), "--min-percent", str(percent),
+    ]
+    for needle in check.get("require") or ["modules.dep", "dm-verity", "panel-raydium-rm692e5"]:
+        cmd.extend(["--require", str(needle)])
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True)
+    except OSError as e:
+        return "unreadable", f"initrd gate: {e}", None
+    text = (r.stdout or "").strip() or (r.stderr or "").strip() or f"exit {r.returncode}"
+    first = text.splitlines()[0]
+    if r.returncode == 0:
+        return "ok", "", None
+    return "missing", first, None
+
+
 def check_uki_kconfig(check, ctx):
     needles = [str(x) for x in (check.get("contains") or [])]
     sources = []
@@ -1057,6 +1083,8 @@ def run_check(item, check, ctx):
         state, msg, warn = check_uki_dtb(check, ctx)
     elif kind == "uki-kconfig":
         state, msg, warn = check_uki_kconfig(check, ctx)
+    elif kind == "uki-initrd":
+        state, msg, warn = check_uki_initrd(check, ctx)
     else:
         state, msg = "missing", f"unknown check kind {kind}"
     return state, msg, warn
