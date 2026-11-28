@@ -1,7 +1,7 @@
 # FP5 BengalOS – avviksdokument (ikke-standard oppsett)
 
 Telefon: lab-FP5, maskin «phosh» (bruker fp5), BengalOS fra intern UFS (A/B via systemd-sysupdate fra isyourbrainfoss/bengalos-fp5 fp5-feed).
-Sist oppdatert: 28. nov 2026 kl. 18:30 (norsk tid, Europe/Oslo). Nye avvik legges øverst i sin seksjon.
+Sist oppdatert: 28. nov 2026 kl. 19:20 (norsk tid, Europe/Oslo). Nye avvik legges øverst i sin seksjon.
 Prinsipp: alt som avviker fra offisiell BengalOS står her med plassering, hvorfor og hvordan det fjernes.
 
 ## 1. Bil / Tesla (Bluetooth)
@@ -647,3 +647,13 @@ UKI-hovedprofilen har 1124.3-kjørelinjen pluss `pstore.backend=ramoops panic=10
 **0.26.1127.2 (ikke publisert):** bygget med alle carried fixes (gren `fix/fp5-1127.2-initrd-gate`, pushet). Testsuiten for carried-fixes: ALL TESTS PASSED. `stage-release.sh --dry-run` kjørt i `fp5-official-tools:20261114` uten nett: usr-vakt OK, initrd 58 moduler OK, carried-fixes daily required=45 missing=0, pstore OK, hemmelighetssjekk HITS 0, DRYRUN_OK. Feed-indeksen er urørt (20 linjer). Telefonen ikke rørt utover lesing.
 
 **Sporplan for 1127.2 (fra lesing, må bekreftes med root):** usr skal skrive over 1120.1-sporet (loop0p2–4), aldri 1124.3 (loop0p5–7, kjører, `ProtectVersion=%A`). UKI: ESP har bare 1124.3 (+ plain fallback som ikke matcher mønsteret), så 1127.2 legges til og 1124.3 blir. Sysexts: 1127.1-settet fjernes (eldste ubeskyttede), 1124.3 beholdes. Det ufullstendige 1127.1-settet hindrer ikke 1127.2, som er nyere.
+
+## 2026-11-28 18:57 — 0.26.1127.2 publisert i fp5-feed; installasjonsforsøk 1 stoppet før oppdatering (Kristians «nå» t1139u)
+
+**Publisert (18:57):** `stage-release.sh --publish` med alle vakter (usr-overføringer OK, initrd 58 moduler, carried-fixes daily required=45 missing=0, hemmelighetssjekk HITS 0). Skriptet lastet ned hver fil igjen og sjekket hashen før indeksen ble byttet. Ny `SHA256SUMS` (sha `eb5c3669…`) har 34 linjer: de 20 gamle (1118.1–1120.1) + 14 for 1127.2. 1127.1-linjene er fortsatt trukket (0 treff). Hasher: efi `09909e6d…`, usr `c10bf3be…`, usr-verity `30d40831…`, usr-verity-sig `4f98c614…`, waydroid-sysext `b4b18af9…`, fp5-device `83051dee…`, frunk-qs `8679eece…`, gnome-calls `11d22fda…`, ims-app `ad8b2590…`, modemmanager `5c8f5663…`, phoc `f9ee7afc…`, phosh `67f58d12…`, qtee `bd55ba38…`, waydroid-fix `1db3a7c3…`. Backup av forrige indeks: desk `~/fp5-feed-publish-1127.2/SHA256SUMS.before` (20 linjer). Tilbake: `gh release upload fp5-feed --clobber` med den filen (navnet må være `SHA256SUMS`). To tidligere publiseringsforsøk stoppet i vaktene før opplasting (relativ sti, og manglende `fsck.erofs` på desk); ingenting ble lastet opp da.
+
+**Pakke:** `~/fp5-xfer-1127.2/` på telefonen, preflight `PREFLIGHT_OK`. `waydroid.transfer` holdes maskert (lagt til i re-maskeringen sammen med volte og dev). Fordi Waydroid-sysexten er låst til `VERSION_ID`, følger `BengalOS-waydroid-sysext_0.26.1127.2.raw` (sha `cce4321a…`) med i pakken og legges i `/var/lib/extensions` etter en vellykket oppdatering.
+
+**Forsøk 1 (18:57, ett run0):** stoppet før `systemd-sysupdate update`, `newest available is not 0.26.1127.2`. Feil i `apply.sh`: systemd 262 skriver `list --json=short` som `{"current":…,"all":[…]}`, og parseren ventet en liste. `check-new` svarte riktig `0.26.1127.2`. Endret på telefonen i dette forsøket: `/etc/sysupdate.d` byttet til pakkens overføringer (10/11/12/20 vanlige filer, volte/dev/waydroid maskert, som før) og `obexd-0.26.1127.2` lagt i `/var/lib/fp5-oot/coverart/` (velgeren var allerede på plass). Ingen usr-spor, UKI eller sysext ble endret. Backup og `rollback.sh`: `/var/lib/fp5-backup/20261128-185750-update-0.26.1127.2/`. Ikke prøvd på nytt.
+
+**Rettet etterpå (desk, git `fix/fp5-usr-transfer-gate` 4dd3d6d, pushet; telefonens pakke oppdatert, gammel fil `apply.sh.attempt1`):** `check-new` må skrive nøyaktig 0.26.1127.2. JSON-parseren forstår systemd 262. Sporetikettene leses fra GPT-en på disken (`gpt-labels.py`), ikke fra `lsblk`, som viser tomme etiketter for de nestede loop-partisjonene, så sjekken etter oppdatering ville også ha feilet. Før oppdatering må `/usr`-sporet (p7) være `BengalOS-0.26.1124.3`. Etterpå må `BengalOS-0.26.1127.2`, `-v` og `-vs` finnes, og alle 1124.3-oppføringer og den gamle UKI-en være uendret. Hele `apply.sh` er kjørt i en simulering i `fp5-official-tools` med falsk sysupdate og 4K-GPT: `APPLY_OK`. Neste steg krever ett nytt run0 (Kristian bestemmer).
