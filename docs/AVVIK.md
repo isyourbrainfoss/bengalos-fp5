@@ -678,7 +678,7 @@ Samtaler/VoLTE, dvale, Waydroid-bruk og cover i bilen krever Kristians ja.
 
 ## 2026-11-28 21:00 — 1124.3 svart skjerm: fase 1 (lesing) og fase 2 (ett run0, bare lesing) (Kristians «nå» t1143u)
 
-**Fase 2 (21:59 Europe/Oslo, ett run0, ingen retry):** `/home/fp5/fp5-phase2/phase2-readonly.sh` (sha `f20fa8c3…`). Bare lesing: ingen mount, ingen fsck-reparasjon, ingen skriving, pstore bare listet (tom, ikke lest/tømt), pmsg-ramoops urørt. Ingen endring på telefonen utover selve skriptfilen og midlertidige filer i `/tmp`.
+**Fase 2 (20:59 Europe/Oslo, ett run0, ingen retry):** `/home/fp5/fp5-phase2/phase2-readonly.sh` (sha `f20fa8c3…`). Bare lesing: ingen mount, ingen fsck-reparasjon, ingen skriving, pstore bare listet (tom, ikke lest/tømt), pmsg-ramoops urørt. Ingen endring på telefonen utover selve skriptfilen og midlertidige filer i `/tmp`.
 
 **Funn ESP (`/dev/loop0p1`, FAT32):** FAT1 = FAT2, 0 dårlige klynger, FAT[1] clean/no-hw-error satt (boot-sektorens dirty-bit er på bare fordi den er montert rw nå). Ingen FAT-feil i kjernelogg i noen av de siste fire bootene. ESP inneholder `BengalOS_0.26.1127.2_arm64.efi`, `BengalOS_0.26.1124.3_arm64.efi` (begge uten teller = godkjent) og `fp5-fallback-bos1113-plain.efi`; sd-boot `262.2…nb20261128` på `BOOTAA64.EFI` og `systemd-bootaa64.efi`, forrige i `systemd-boot-fallbackaa64.efi`. GPT: p2–p4 = 1127.2, p5–p7 = 1124.3. **1124.3-UKI er byte-lik** (sha `11bb6b5a…`) med den som er registrert 28.11 11:28, 19:30 og som startet fint 10:36 og 16:52.
 
