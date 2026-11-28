@@ -1,7 +1,7 @@
 # FP5 BengalOS – avviksdokument (ikke-standard oppsett)
 
 Telefon: lab-FP5, maskin «phosh» (bruker fp5), BengalOS fra intern UFS (A/B via systemd-sysupdate fra isyourbrainfoss/bengalos-fp5 fp5-feed).
-Sist oppdatert: 28. nov 2026 kl. 18:00 (norsk tid, Europe/Oslo). Nye avvik legges øverst i sin seksjon.
+Sist oppdatert: 28. nov 2026 kl. 18:30 (norsk tid, Europe/Oslo). Nye avvik legges øverst i sin seksjon.
 Prinsipp: alt som avviker fra offisiell BengalOS står her med plassering, hvorfor og hvordan det fjernes.
 
 ## 1. Bil / Tesla (Bluetooth)
@@ -630,4 +630,20 @@ UKI-hovedprofilen har 1124.3-kjørelinjen pluss `pstore.backend=ramoops panic=10
 
 **Trukket fra feed:** De 14 linjene for `*_0.26.1127.1.*` fjernet fra `SHA256SUMS` i release `fp5-feed` (34 → 20 linjer, ingen `.gpg`-signatur i feeden). Selve 1127.1-filene ligger fortsatt i releasen, men uten indekslinje tilbys de ikke av sysupdate. 1124.3 har aldri ligget i feeden (installert med eget skript 25.11), så nyeste UKI i feeden er nå 1120.1, eldre enn den kjørende versjonen: ingen oppdatering tilbys. Kontrollert fra telefonen med curl: 0 treff på 1127.1. `systemd-sysupdate list` krever root (ESP er root-only) og ble ikke kjørt. Backup av gammel indeks: desk `~/fp5-feed-withdraw-1127.1/SHA256SUMS.before`. Tilbake: last opp den filen igjen med `gh release upload fp5-feed --clobber`.
 
-**Fiks (desk, ikke publisert):** `apply.sh` i `~/fp5-xfer-1127.1/` (a) finner `systemd-sysupdate` med `command -v` og faller tilbake til `/usr/lib/systemd/systemd-sysupdate` (backup `apply.sh.bak-20261128-pathfix`), og (b) sletter hver målfil i `/etc/sysupdate.d` før kopiering og stopper hvis `10`/`11`/`12`/`20` ikke er vanlige filer etterpå (backup `apply.sh.bak-20261128-symlinkfix`, testet i sandkasse). Telefonens `/etc/sysupdate.d` er **ikke rettet** ennå: `10`/`11`/`12` er fortsatt maskert, så den vanlige oppdatereren vil bare hente UKI + sysexts for en ny versjon, aldri usr, til dette er rettet. Det trengs en vakt som hindrer UKI-overføringen uten usr. 0.26.1127.2 bygges på desk med initrd-sperre; ikke publisert, Kristian bestemmer.
+**Fiks (desk, ikke publisert):** `apply.sh` i `~/fp5-xfer-1127.1/` (a) finner `systemd-sysupdate` med `command -v` og faller tilbake til `/usr/lib/systemd/systemd-sysupdate` (backup `apply.sh.bak-20261128-pathfix`), og (b) sletter hver målfil i `/etc/sysupdate.d` før kopiering og stopper hvis `10`/`11`/`12`/`20` ikke er vanlige filer etterpå (backup `apply.sh.bak-20261128-symlinkfix`, testet i sandkasse). (Rettet 18:08, se neste oppføring.) Telefonens `/etc/sysupdate.d` var **ikke rettet** kl. 17:55: `10`/`11`/`12` er fortsatt maskert, så den vanlige oppdatereren vil bare hente UKI + sysexts for en ny versjon, aldri usr, til dette er rettet. Det trengs en vakt som hindrer UKI-overføringen uten usr. 0.26.1127.2 bygges på desk med initrd-sperre; ikke publisert, Kristian bestemmer.
+
+## 2026-11-28 18:08 — usr-overføringene avmaskert på telefonen; harde vakter og 0.26.1127.2 bygget, ikke publisert (Kristians ja + «nå» t1136u/t1137u)
+
+**Endring på telefonen (18:08):** `/etc/sysupdate.d/10-usr-verity-sig.transfer`, `11-usr-verity.transfer` og `12-usr.transfer` var symlinker til `/dev/null` (maskert 25.11 da 1124.3 ble lagt inn for hånd). De er nå vanlige filer kopiert fra `~/fp5-xfer-1127.1/sysupdate.d/`. Backup og `rollback.sh` i `/var/lib/fp5-backup/20261128-180815-unmask-usr-transfers/`. `30-fp5-volte-modules`, `dev.transfer` og `waydroid.transfer` er fortsatt maskert. `systemd-sysupdate list` etterpå: 0.26.1127.1 current+incomplete (UKI + sysexts, ingen usr), 0.26.1124.3 protected, 0.26.1120.1 installed+incomplete. **Hvorfor:** med maskerte usr-overføringer henter oppdatereren bare UKI + sysexts og aldri usr, som ga svart skjerm på 1127.1 (se 17:10). Ingen omstart, ingen sysext refresh. Tilbake: `run0 sh /var/lib/fp5-backup/20261128-180815-unmask-usr-transfers/rollback.sh`.
+
+**Riktig årsak (oppsummert):** 1127.1 ble installert uten usr/usr-verity/usr-verity-sig fordi 10/11/12 var maskert og `cp -a` skrev bundle-filene gjennom `/dev/null`-symlinkene. Initrd-teorien (nullbyte mellom zstd-rammene) var en målefeil; kjernen hopper over nullbyte. Den jevne skjøten i 1127.2 er bare opprydding, og initrd-sjekken er beholdt som hygienesperre.
+
+**Harde vakter (desk/git, gren `fix/fp5-usr-transfer-gate`, pushet):**
+- `feed/sc7280/check-usr-transfers.sh`: 10/11/12/20 må være vanlige, ikke-tomme filer (ikke symlink/`/dev/null`) med riktig `MatchPartitionType` og kildemønster.
+- `stage-release.sh` kjører den på `feed/sc7280/bundle/sysupdate.d` og stopper ellers. Nytt valg `--feed-sums` for tørrkjøring uten nett i `fp5-official-tools`.
+- Telefonpakken (`apply.sh`, nå i git under `feed/sc7280/bundle/`, og desk `~/fp5-xfer-1127.2/`): sletter hver målfil før kopiering, kjører vakten på `/etc/sysupdate.d`, krever at `systemd-sysupdate list <versjon>` viser usr, usr-verity og usr-verity-sig før `update`, og at etikettene `BengalOS-<versjon>`, `-v` og `-vs` finnes etterpå. Samme rettelse i desk `~/fp5-xfer-1127.1/apply.sh` (backup `apply.sh.bak-20261128-usrgate`).
+- Carried-fixes: ny påkrevd sjekk `fp5-usr-transfers-live` (på telefonen) med tester for maskert, manglende og symlinket fil.
+
+**0.26.1127.2 (ikke publisert):** bygget med alle carried fixes (gren `fix/fp5-1127.2-initrd-gate`, pushet). Testsuiten for carried-fixes: ALL TESTS PASSED. `stage-release.sh --dry-run` kjørt i `fp5-official-tools:20261114` uten nett: usr-vakt OK, initrd 58 moduler OK, carried-fixes daily required=45 missing=0, pstore OK, hemmelighetssjekk HITS 0, DRYRUN_OK. Feed-indeksen er urørt (20 linjer). Telefonen ikke rørt utover lesing.
+
+**Sporplan for 1127.2 (fra lesing, må bekreftes med root):** usr skal skrive over 1120.1-sporet (loop0p2–4), aldri 1124.3 (loop0p5–7, kjører, `ProtectVersion=%A`). UKI: ESP har bare 1124.3 (+ plain fallback som ikke matcher mønsteret), så 1127.2 legges til og 1124.3 blir. Sysexts: 1127.1-settet fjernes (eldste ubeskyttede), 1124.3 beholdes. Det ufullstendige 1127.1-settet hindrer ikke 1127.2, som er nyere.
