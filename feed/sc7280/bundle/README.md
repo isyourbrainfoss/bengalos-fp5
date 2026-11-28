@@ -13,8 +13,12 @@ Gates in `apply.sh` (added 28 Nov 2026 after the 0.26.1127.1 black screen):
    non-empty files for usr-verity-sig, usr-verity, usr and the UKI.
 3. `systemd-sysupdate list <version>` must show the usr, usr-verity and
    usr-verity-sig resources before `update` runs.
-4. After `update`: `BengalOS-<version>`, `-v` and `-vs` partition labels exist,
-   and the previous slot label and UKI bytes are unchanged.
+4. `check-new` must print exactly `<version>`; the JSON-short `list` (systemd
+   262: `{"current":…,"all":[…]}`) must have it as newest.
+5. Slot labels are read from the on-disk GPT (`gpt-labels.py`, 512/4096-byte
+   sectors), not udev: before `update` the running `/usr` slot must be
+   `BengalOS-<prev>`; after it `BengalOS-<version>`, `-v`, `-vs` must exist and
+   every `BengalOS-<prev>*` entry and the previous UKI bytes are unchanged.
 
 `stage-release.sh` runs the same transfer gate on `bundle/sysupdate.d`.
 

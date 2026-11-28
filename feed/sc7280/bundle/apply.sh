@@ -149,10 +149,16 @@ scrub < "$BAK/list.raw" > "$BAK/sysupdate-list.txt"
 cat "$BAK/sysupdate-list.txt" >> "$LOG"
 rm -f "$BAK/list.raw"
 say "systemd-sysupdate check-new"
-if ! runlog "$SYSUPDATE" check-new; then
-    say "check-new did not offer an update"
-    exit 1
-fi
+# check-new prints the candidate version on stdout. It must be exactly $VER.
+set +e
+cand=$("$SYSUPDATE" check-new 2>>"$LOG")
+rc=$?
+set -e
+printf '%s\n' "$cand" | scrub >> "$LOG"
+[ "$rc" = 0 ] || { say "check-new did not offer an update"; exit 1; }
+cand=$(printf '%s\n' "$cand" | grep -Eo '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | tail -1)
+[ "$cand" = "$VER" ] || { say "check-new offers '$cand', not $VER"; exit 1; }
+say "check-new offers $VER"
 
 # Newest offered version must be exactly this release. Parse only the list
 # output, not the rest of the log. JSON when systemd printed it, otherwise
@@ -162,12 +168,23 @@ import json, re, sys
 path, want = sys.argv[1], sys.argv[2]
 text = open(path, encoding="utf-8", errors="replace").read()
 vers = []
-try:
-    start = text.find("[")
-    end = text.rfind("]")
-    data = json.loads(text[start:end + 1]) if start >= 0 and end > start else None
-except Exception:
-    data = None
+data = None
+for line in text.splitlines():
+    line = line.strip()
+    if line.startswith("{") and '"all"' in line:
+        try:
+            obj = json.loads(line)
+        except Exception:
+            continue
+        if isinstance(obj.get("all"), list):
+            data = [{"version": str(v)} for v in obj["all"]]
+if data is None:
+    try:
+        start = text.find("[")
+        end = text.rfind("]")
+        data = json.loads(text[start:end + 1]) if start >= 0 and end > start else None
+    except Exception:
+        data = None
 if isinstance(data, list) and data and isinstance(data[0], dict) and "version" in data[0]:
     for row in data:
         if row.get("available") is False:
@@ -205,6 +222,14 @@ for want in usr-verity-sig usr-verity usr; do
         || { say "list $VER shows no $want resource; refusing a UKI-only update"; exit 1; }
 done
 say "list $VER shows usr, usr-verity, usr-verity-sig"
+# Slot labels straight from the on-disk GPT of the root device (lsblk and
+# by-partlabel come from udev and can be stale or empty for loop partitions).
+USRSRC=$(findmnt -n -o SOURCE /usr | grep "^/dev/" | head -1)  # /usr also shows the sysext overlay
+ROOTDEV=/dev/$(lsblk -no PKNAME "$USRSRC" | head -1)
+USRIDX=$(printf '%s' "$USRSRC" | grep -Eo '[0-9]+$')
+python3 "$DIR/gpt-labels.py" "$ROOTDEV" > "$BAK/gpt-before.txt" || { say "cannot read GPT of $ROOTDEV"; exit 1; }
+grep -qx "${USRIDX}	BengalOS-${PREV}" "$BAK/gpt-before.txt" || { say "running /usr is not on a BengalOS-${PREV} slot"; exit 1; }
+say "gpt before: running /usr on p${USRIDX} BengalOS-${PREV}"
 say "systemd-sysupdate update"
 if ! runlog "$SYSUPDATE" update; then
     say "systemd-sysupdate update failed"
@@ -220,12 +245,17 @@ was=$(cat "$BAK/prev-uki.sha256")
 [ "$now" = "$was" ] || { say "previous UKI bytes changed"; exit 1; }
 say "uki new=present previous=unchanged"
 
-# Slot labels. Do not print other partition names.
-labels=$(lsblk -n -o PARTLABEL 2>/dev/null || true)
+# Slot labels from the on-disk GPT. The running /usr slot and every
+# BengalOS-${PREV}* entry must be byte-for-byte the same name as before.
+python3 "$DIR/gpt-labels.py" "$ROOTDEV" > "$BAK/gpt-after.txt" || { say "cannot read GPT after update"; exit 1; }
 for suf in "" -v -vs; do
-    printf '%s\n' "$labels" | grep -qx "BengalOS-${VER}${suf}" || { say "usr slot label BengalOS-${VER}${suf} missing after update"; exit 1; }
+    cut -f2 "$BAK/gpt-after.txt" | grep -qx "BengalOS-${VER}${suf}" || { say "usr slot label BengalOS-${VER}${suf} missing after update"; exit 1; }
 done
-printf '%s\n' "$labels" | grep -qx "BengalOS-${PREV}" || { say "previous usr slot label missing"; exit 1; }
+grep -qx "${USRIDX}	BengalOS-${PREV}" "$BAK/gpt-after.txt" || { say "running /usr slot p${USRIDX} label changed"; exit 1; }
+grep -P "\tBengalOS-${PREV}(-v|-vs)?\$" "$BAK/gpt-before.txt" > "$BAK/prev-before.txt" || true
+grep -P "\tBengalOS-${PREV}(-v|-vs)?\$" "$BAK/gpt-after.txt" > "$BAK/prev-after.txt" || true
+[ -s "$BAK/prev-before.txt" ] && cmp -s "$BAK/prev-before.txt" "$BAK/prev-after.txt" || { say "previous slot ${PREV} entries changed"; exit 1; }
+say "gpt after: $(grep -E "BengalOS-${VER}(-v|-vs)?\$" "$BAK/gpt-after.txt" | tr '\t\n' ': ')"
 say "slots new=present previous=present"
 
 install -m 0444 "$DIR/waydroid/$WD" "/var/lib/extensions/.$WD.tmp"
