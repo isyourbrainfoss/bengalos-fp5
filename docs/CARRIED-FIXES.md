@@ -72,14 +72,14 @@ phosh, and gnome-calls are printed as `SKIP` on that profile. Forgetting
 
 ## Counts
 
-70 items, 44 required.
+71 items, 45 required.
 
 | Scope | Items | Required |
 |---|---:|---:|
 | sysext | 10 | 9 |
 | image | 2 | 1 |
 | version-conditional | 1 | 1 |
-| on-device | 57 | 33 |
+| on-device | 58 | 34 |
 
 ## Phone on 26 Nov 2026
 
@@ -963,6 +963,19 @@ are absent.
 - **Phone 2026-11-26:** missing (not installed until «nå»)
 - **Check:** (1) The script is executable with exact sha256 `86d3f89e…8d1f`. (2) The unit contains the `ExecStart` for that path, exact sha256 `e3c13e0b…2257`. (3) The system unit is enabled.
 - **Note:** Lives in `/var` and `/etc`, so an A/B usr update keeps it. Rate limit state: `/var/lib/fp5-modem-watchdog/cycles.json`.
+
+### `bt-resume-recovery`
+
+- **Name:** Bluetooth resume recovery (hci0 after s2idle)
+- **Why:** 29 Nov 20:36: WCN6750 did not answer the first HCI command after s2idle resume (`0x0c01` timeout, `Retry BT power ON` 0–2 failed, hci0 stayed DOWN until reboot). Userspace checks ~20 s after resume and when the kernel logs that retry, and tries `Powered=true` then one rfkill cycle; if still dead it sends one Phosh notification that a reboot is needed. It never unbinds `hci_uart_qca`, never reboots itself, and never restarts `bluetooth.service` or waydroid units.
+- **Branch / commit:** `fix/bt-resume-recovery` `cce13c2`
+- **Where:** `/etc/fp5/bt-resume-recovery/fp5-bt-resume-recovery`, `/etc/systemd/system-sleep/fp5-bt-resume-recovery`, `/etc/systemd/system/fp5-bt-resume-recovery.service` and `fp5-bt-resume-recovery-watch.service`
+- **Upstreamable:** later. Drop it if the kernel recovers hci0 reliably after resume.
+- **Scope:** on-device (checked by --online, and by --all-scopes)
+- **Required:** yes
+- **Phone 2026-11-26:** missing (not installed until «nå»)
+- **Check:** (1) The script is executable (last_known sha256 prefix `fd0303e2`) and contains `Retry BT power ON` and `Never unbind hci_uart_qca`. (2) The oneshot unit starts that script with `--check --delay=20`. (3) The systemd-sleep hook contains `--pre-suspend` and `--schedule`. (4) The watch unit is enabled.
+- **Note:** Lives in `/etc` and `/var`, so an A/B usr update keeps it. Do not `systemd-sysext refresh` to install it (that logs the session out). Rate limit state: `/var/lib/fp5-bt-resume-recovery/`. Rollback: `run0 sh /etc/fp5/bt-resume-recovery/rollback.sh`.
 
 ### `fp5-pstore-ramoops`
 

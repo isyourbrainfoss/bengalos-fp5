@@ -1246,6 +1246,44 @@ items:
         name: fp5-modem-ps-watchdog.service
         state: enabled
 
+  - id: bt-resume-recovery
+    name: "Bluetooth resume recovery (hci0 after s2idle)"
+    why: "29 Nov 20:36: WCN6750 did not answer the first HCI command after s2idle resume (0x0c01 timeout, Retry BT power ON 0-2 failed, hci0 stayed DOWN until reboot). Userspace checks after resume and on that kernel log, and tries Powered=true then one rfkill cycle; if still dead it notifies that a reboot is needed. It never unbinds hci_uart_qca, never reboots, and never restarts bluetooth.service or waydroid."
+    branch: "fix/bt-resume-recovery"
+    commit: "cce13c2"
+    where: "/etc/fp5/bt-resume-recovery/fp5-bt-resume-recovery, /etc/systemd/system-sleep/fp5-bt-resume-recovery, /etc/systemd/system/fp5-bt-resume-recovery.service and fp5-bt-resume-recovery-watch.service"
+    upstreamable: later
+    upstreamable_reason: "Userspace workaround for a qca_suspend / first-HCI-after-resume hang. Drop it if the kernel recovers hci0 reliably."
+    scope: on-device
+    profiles:
+      - daily
+    required: true
+    status_on_phone_20261126: missing
+    note: "Lives in /etc and /var, so an A/B usr update keeps it. Rate-limit state is /var/lib/fp5-bt-resume-recovery/. Do not systemd-sysext refresh to install it."
+    checks:
+      - kind: exists
+        path: /etc/fp5/bt-resume-recovery/fp5-bt-resume-recovery
+        executable: true
+        last_known_sha256_prefix: "fd0303e2"
+      - kind: text
+        path: /etc/fp5/bt-resume-recovery/fp5-bt-resume-recovery
+        contains:
+          - "Retry BT power ON"
+          - "Never unbind hci_uart_qca"
+          - "bluetooth.service"
+      - kind: text
+        path: /etc/systemd/system/fp5-bt-resume-recovery.service
+        contains:
+          - "ExecStart=/etc/fp5/bt-resume-recovery/fp5-bt-resume-recovery --check --delay=20"
+      - kind: text
+        path: /etc/systemd/system-sleep/fp5-bt-resume-recovery
+        contains:
+          - "--pre-suspend"
+          - "--schedule"
+      - kind: unit
+        name: fp5-bt-resume-recovery-watch.service
+        state: enabled
+
   - id: fp5-pstore-ramoops
     name: "Pstore ramoops and PM sleep debug in the FP5 kernel"
     why: "1124.3 lost crash logs. Official sc7280 config has PSTORE=y but PSTORE_RAM, PSTORE_CONSOLE, PSTORE_PMSG and PM_DEBUG off, and the ramoops DT node was not carried. A cmdline-only pstore.backend=ramoops cannot create the backend. Any new FP5 kernel cut from linux-sc7280 plus the functional fragment must also carry this."
