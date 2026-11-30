@@ -1026,6 +1026,36 @@ items:
         executable: true
         last_known_sha256_prefix: "189368c2"
 
+  - id: hfp-spa-1.6.11
+    name: "Patched libspa-bluez5 tied to PipeWire 1.6.11-2"
+    why: "Stock spa ignores bluez5.hfphsp-backend-native-modem-service, so Tesla ATD never reaches the HFP bridge. The overlay is only enabled when the system plugin hash matches stock.sha256. After the 28 Nov 1.6.9-2 to 1.6.11-2 update the guard disabled the 1.6.9 overlay; this item is the 1.6.11 rebuild."
+    branch: "fix/hfp-spa-1.6.11"
+    commit: "325cb023"
+    where: "/var/lib/fp5-oot/spa-hfp/spa-0.2/bluez5/libspa-bluez5.so and stock.sha256; guard /var/lib/fp5-oot/bin/fp5-hfp-spa-guard"
+    upstreamable: later
+    upstreamable_reason: "0001 (service key) can be proposed upstream. The overlay and spa-guard are the carried local piece and stay version-tied to the Debian spa plugin."
+    scope: on-device
+    required: true
+    status_on_phone_20261130: present
+    note: "Installed 30 Nov 2026 18:04 on lab FP5. Version-tied to libspa-0.2-bluetooth 1.6.11-2 (system plugin sha256 fb77317b…). A newer PipeWire/spa package, a disabled overlay, or a stock.sha256 that no longer matches must fail this check until the plugin is rebuilt and the hashes here and in stock.sha256 are updated together. Rollback: run0 sh /var/lib/fp5-backup/spa-hfp-1611-20261130T180401/rollback.sh (does not restart WirePlumber)."
+    checks:
+      - kind: exists
+        path: /usr/lib/aarch64-linux-gnu/spa-0.2/bluez5/libspa-bluez5.so
+        sha256: fb77317b6a8e4d54185ee597c3e7c823fb48d8bddba3d3c1d413f017c3a62690
+      - kind: text
+        path: /var/lib/fp5-oot/spa-hfp/stock.sha256
+        contains:
+          - "fb77317b6a8e4d54185ee597c3e7c823fb48d8bddba3d3c1d413f017c3a62690"
+      - kind: exists
+        path: /var/lib/fp5-oot/spa-hfp/spa-0.2/bluez5/libspa-bluez5.so
+        sha256: 11cc77b8d756e47c28f856229ff5c60c6defe3f5e553caf9d1838bac162ed73d
+      - kind: bytes
+        path: /var/lib/fp5-oot/spa-hfp/spa-0.2/bluez5/libspa-bluez5.so
+        contains:
+          - "bluez5.hfphsp-backend-native-modem-service"
+          - "Using ModemManager-compatible service"
+          - "fp5: car sent %s"
+
   - id: ringback
     name: "Local ringback tone"
     why: "imsd early-media / 425 Hz ringback was installed and rolled back the same day because IMS never registered."

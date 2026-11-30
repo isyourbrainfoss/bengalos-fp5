@@ -72,14 +72,14 @@ phosh, and gnome-calls are printed as `SKIP` on that profile. Forgetting
 
 ## Counts
 
-73 items, 47 required.
+74 items, 48 required.
 
 | Scope | Items | Required |
 |---|---:|---:|
 | sysext | 10 | 9 |
 | image | 2 | 1 |
 | version-conditional | 1 | 1 |
-| on-device | 60 | 36 |
+| on-device | 61 | 37 |
 
 ## Phone on 26 Nov 2026
 
@@ -394,6 +394,20 @@ is absent from the raw set.
 - **Required:** yes
 - **Phone 2026-11-26:** present
 - **Check:** (1) `/etc/dbus-1/system.d/io.github.isyourbrainfoss.Fp5HfpModem.conf` contains `user="60434"`; sha256 prefix `d2fe6521` is last_known and only warns. (2) `/var/lib/fp5-oot/bin/fp5-hfp-modem-bridge` is a regular file, executable; sha256 prefix `bd72a682` is last_known and only warns. (3) `/var/lib/fp5-oot/bin/fp5_hfp_audio.py` is a regular file; sha256 prefix `fab061b1` is last_known and only warns. (4) `/var/lib/fp5-oot/bin/fp5-hfp-spa-guard` is a regular file, executable; sha256 prefix `6f67aa85` is last_known and only warns. (5) user unit `fp5-hfp-modem-bridge.service` is enabled.
+
+
+### `hfp-spa-1.6.11`
+
+- **Name:** Patched libspa-bluez5 tied to PipeWire 1.6.11-2
+- **Why:** Stock spa ignores `bluez5.hfphsp-backend-native-modem-service`, so Tesla ATD never reaches the HFP bridge. The overlay is only enabled when the system plugin hash matches `stock.sha256`. After the 28 Nov 1.6.9-2 to 1.6.11-2 update the guard disabled the 1.6.9 overlay; this item is the 1.6.11 rebuild.
+- **Branch / commit:** `fix/hfp-spa-1.6.11` `325cb023`
+- **Where:** `/var/lib/fp5-oot/spa-hfp/spa-0.2/bluez5/libspa-bluez5.so` and `stock.sha256`; guard `/var/lib/fp5-oot/bin/fp5-hfp-spa-guard`
+- **Upstreamable:** later. 0001 (service key) can be proposed upstream. The overlay and spa-guard stay version-tied to the Debian spa plugin.
+- **Scope:** on-device (checked by --online, and by --all-scopes)
+- **Required:** yes
+- **Phone 2026-11-30:** present (installed 18:04 Europe/Oslo)
+- **Check:** (1) System plugin `/usr/lib/aarch64-linux-gnu/spa-0.2/bluez5/libspa-bluez5.so` sha256 must be exactly `fb77317b6a8e4d54185ee597c3e7c823fb48d8bddba3d3c1d413f017c3a62690` (libspa-0.2-bluetooth 1.6.11-2). A newer spa package fails this check. (2) `/var/lib/fp5-oot/spa-hfp/stock.sha256` contains that same hash. (3) Overlay plugin sha256 must be exactly `11cc77b8d756e47c28f856229ff5c60c6defe3f5e553caf9d1838bac162ed73d`. (4) Overlay bytes contain `bluez5.hfphsp-backend-native-modem-service`, `Using ModemManager-compatible service`, and `fp5: car sent %s`.
+- **Note:** This is the version tie: if spa is upgraded and the patch is left disabled, the check fails until the plugin is rebuilt and both hashes are updated together. Rollback: `run0 sh /var/lib/fp5-backup/spa-hfp-1611-20261130T180401/rollback.sh` (does not restart WirePlumber).
 
 ### `hfp-dbus-homed-reload`
 
