@@ -1372,14 +1372,15 @@ items:
     name: "FP5 health check"
     why: "A user timer runs a read-only check after login and daily, and notifies once when a carried fix is missing or a guard has disabled itself. The 28 Nov PipeWire bump disabled the spa overlay for two days with no signal."
     branch: "feat/carried-fixes-guard"
-    commit: ""
+    commit: "db950c0"
     where: "${HOME}/.local/bin/fp5-health and ${HOME}/.config/systemd/user/fp5-health.timer"
     upstreamable: no
     upstreamable_reason: "Local phone health timer. Not an upstream behaviour."
     scope: on-device
     required: true
     status_on_phone_20261126: missing
-    note: "Not installed yet. Phone status stays missing until the user install. --online without the unit fails this item. sysext-dir and profile feed skip on-device items, including this one."
+    status_on_phone_20261130: present
+    note: "Installed 30 Nov 2026 20:00:05 Europe/Oslo (user-only). Backup ~/.local/state/fp5-health/backup-20261130T200005/. --online requires the unit. sysext-dir and profile feed skip on-device items, including this one."
     checks:
       - kind: exists
         path: "${HOME}/.local/bin/fp5-health"
