@@ -1,0 +1,7 @@
+[Unit]
+Description=FP5 carried-fixes health check (read-only)
+After=default.target graphical-session.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/fp5-health
