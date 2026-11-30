@@ -1,0 +1,19 @@
+#!/bin/sh
+# /etc/systemd/system-sleep/fp5-bt-resume-recovery
+# Called by systemd with: pre|post  suspend|hibernate|hybrid-sleep|...
+# Must return quickly; never sleep here (it would stall suspend/resume).
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+SCRIPT=/etc/fp5/bt-resume-recovery/fp5-bt-resume-recovery
+[ -x "$SCRIPT" ] || exit 0
+case "${1:-}" in
+	pre)
+		exec "$SCRIPT" --pre-suspend
+		;;
+	post)
+		exec "$SCRIPT" --schedule
+		;;
+	*)
+		exit 0
+		;;
+esac

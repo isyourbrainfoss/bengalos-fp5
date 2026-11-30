@@ -1,0 +1,24 @@
+[Unit]
+Description=FP5 Bluetooth resume recovery (check hci0)
+Documentation=file:///etc/fp5/bt-resume-recovery/README.md
+# Started by the systemd-sleep hook after resume, or by the journal watch
+# when the kernel logs "Retry BT power ON". Do not Want this from
+# suspend.target: that target starts units on the way *into* sleep.
+# Never pull in or restart bluetooth.service / waydroid*.
+After=bluetooth.service
+RefuseManualStart=no
+# A second start while the delay is running is ignored (the script holds
+# a lock and rate-limits to one cycle per resume).
+
+[Service]
+Type=oneshot
+# The 20 s wait is in the script so the sleep hook can return immediately.
+ExecStart=/etc/fp5/bt-resume-recovery/fp5-bt-resume-recovery --check --delay=20
+Nice=10
+# Do not Restart= — one shot per trigger. The watch or the next resume
+# will start us again if needed.
+SyslogIdentifier=fp5-bt-resume-recovery
+
+# Hard bans (documented; the script also refuses these):
+#  - no ExecStart= reboot, systemctl restart bluetooth, or waydroid
+#  - no unbind of hci_uart_qca

@@ -1,0 +1,16 @@
+[Unit]
+Description=FP5 Bluetooth resume recovery (watch kernel Retry BT power ON)
+Documentation=file:///etc/fp5/bt-resume-recovery/README.md
+After=bluetooth.service systemd-journald.service
+# Do not order against waydroid or Tesla units.
+
+[Service]
+Type=simple
+ExecStart=/etc/fp5/bt-resume-recovery/fp5-bt-resume-recovery --watch
+Restart=on-failure
+RestartSec=30
+Nice=15
+SyslogIdentifier=fp5-bt-resume-recovery-watch
+
+[Install]
+WantedBy=multi-user.target

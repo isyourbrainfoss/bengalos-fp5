@@ -1,0 +1,445 @@
+#!/bin/sh
+# fp5-bt-resume-recovery — userspace Bluetooth recovery after s2idle resume
+# on Fairphone 5 (WCN6750 / hci_uart_qca).
+#
+# If hci0 is already UP/Powered, this is a no-op. If it is DOWN after a
+# resume where it was Powered, or after the kernel logs "Retry BT power ON":
+#   1) set Adapter1 Powered=true (bluetoothctl power on as fallback)
+#   2) if that fails, rfkill block/unblock bluetooth once
+#   3) if still dead, log and send one short Phosh notification that a
+#      reboot is needed
+#
+# Never unbind hci_uart_qca, never reboot, never restart bluetooth.service
+# or any waydroid unit, and never talk to Tesla / phone-key helpers.
+set -eu
+
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+TAG=fp5-bt-resume-recovery
+BLUEZ_DEST=org.bluez
+BLUEZ_PATH=/org/bluez/hci0
+BLUEZ_IFACE=org.bluez.Adapter1
+DELAY_DEFAULT=20
+NOTIFY_BACKOFF_SEC=21600
+MIN_INTERVAL_SEC=60
+NOTIFY_USER=fp5
+NOTIFY_TITLE="Bluetooth needs a reboot"
+NOTIFY_BODY="The Bluetooth adapter did not come back after sleep."
+KERNEL_RETRY_RE='Retry BT power ON'
+KERNEL_TIMEOUT_RE='0x0c01 tx timeout'
+
+RUN_DIR=${FP5_BT_RUNDIR:-/run/fp5-bt-resume-recovery}
+STATE_DIR=${FP5_BT_STATEDIR:-/var/lib/fp5-bt-resume-recovery}
+BUSCTL=${FP5_BT_BUSCTL:-busctl}
+BLUETOOTHCTL=${FP5_BT_BLUETOOTHCTL:-bluetoothctl}
+RFKILL=${FP5_BT_RFKILL:-rfkill}
+JOURNALCTL=${FP5_BT_JOURNALCTL:-journalctl}
+LOGGER=${FP5_BT_LOGGER:-logger}
+SYSTEMCTL=${FP5_BT_SYSTEMCTL:-systemctl}
+ID_CMD=${FP5_BT_ID:-id}
+RUNUSER=${FP5_BT_RUNUSER:-runuser}
+NOTIFY_SEND=${FP5_BT_NOTIFY_SEND:-notify-send}
+SLEEP_CMD=${FP5_BT_SLEEP:-sleep}
+
+DRY_RUN=0
+SIMULATE_DOWN=0
+NOTIFY_TEST=0
+DELAY=$DELAY_DEFAULT
+ACTION=check
+
+usage() {
+	cat <<'EOF'
+Usage: fp5-bt-resume-recovery [options] [--pre-suspend|--schedule|--check|--watch]
+
+  --pre-suspend     Record whether hci0 was Powered (systemd-sleep pre).
+  --schedule        Start the oneshot service (systemd-sleep post). Do not
+                    sleep in the hook; the service waits 15-30 s itself.
+  --check           Wait, then recover if needed (default).
+  --watch           Follow the kernel journal and start --schedule on
+                    "Retry BT power ON" or an hci0 0x0c01 tx timeout.
+
+  --delay=SEC       Seconds to wait before checking (default 20, --check only).
+  --dry-run         Log the path; never change Powered, rfkill, or notify.
+  --simulate-down   Pretend the adapter is DOWN (implies no hardware changes
+                    unless --notify-test is also given).
+  --notify-test     With --simulate-down, send the real Phosh notification
+                    once (still no Powered/rfkill changes).
+  -h, --help        Show this help.
+
+Exit status: 0 on no-op, successful recovery, or a logged failure after
+notification. 2 on usage errors.
+EOF
+}
+
+log() {
+	# logger may be missing in a self-test PREFIX; always print too.
+	if [ -n "$LOGGER" ] && command -v "$LOGGER" >/dev/null 2>&1; then
+		"$LOGGER" -t "$TAG" -- "$*" 2>/dev/null || true
+	fi
+	echo "$TAG: $*" >&2
+}
+
+die_usage() { echo "$TAG: $*" >&2; usage >&2; exit 2; }
+
+now_epoch() { date +%s; }
+
+ensure_dirs() {
+	mkdir -p "$RUN_DIR" "$STATE_DIR"
+}
+
+read_kv() {
+	# read_kv FILE KEY -> value or empty
+	_file=$1
+	_key=$2
+	[ -f "$_file" ] || return 0
+	_line=$(grep -E "^${_key}=" "$_file" 2>/dev/null | tail -n 1 || true)
+	printf '%s' "${_line#$_key=}"
+}
+
+write_kv_file() {
+	# write_kv_file FILE KEY=VAL ...
+	_file=$1
+	shift
+	_tmp=${_file}.tmp.$$
+	: >"$_tmp"
+	for _kv in "$@"; do
+		printf '%s\n' "$_kv" >>"$_tmp"
+	done
+	mv "$_tmp" "$_file"
+}
+
+boot_id() {
+	if [ -r /proc/sys/kernel/random/boot_id ]; then
+		tr -d '\n' </proc/sys/kernel/random/boot_id
+	else
+		echo unknown
+	fi
+}
+
+adapter_powered() {
+	if [ "$SIMULATE_DOWN" = 1 ]; then
+		return 1
+	fi
+	_out=$("$BUSCTL" --system get-property "$BLUEZ_DEST" "$BLUEZ_PATH" "$BLUEZ_IFACE" Powered 2>/dev/null || true)
+	case "$_out" in
+		"b true") return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+adapter_present() {
+	if [ "$SIMULATE_DOWN" = 1 ]; then
+		# Still report sysfs if it exists; simulation only fakes Powered.
+		:
+	fi
+	[ -d /sys/class/bluetooth/hci0 ]
+}
+
+kernel_sig_since() {
+	# $1 = --since argument for journalctl, or empty for this boot.
+	_since=${1:-}
+	if [ -n "$_since" ]; then
+		_hits=$("$JOURNALCTL" --system -b -k -o cat --no-pager --since "$_since" 2>/dev/null | grep -E "$KERNEL_RETRY_RE|$KERNEL_TIMEOUT_RE" | tail -n 1 || true)
+	else
+		_hits=$("$JOURNALCTL" --system -b -k -o cat --no-pager 2>/dev/null | grep -E "$KERNEL_RETRY_RE|$KERNEL_TIMEOUT_RE" | tail -n 1 || true)
+	fi
+	if [ -n "$_hits" ]; then
+		printf '%s' "$_hits"
+		return 0
+	fi
+	return 1
+}
+
+record_pre_suspend() {
+	ensure_dirs
+	_powered=no
+	if [ "$SIMULATE_DOWN" != 1 ] && adapter_powered; then
+		_powered=yes
+	fi
+	_present=no
+	if adapter_present; then
+		_present=yes
+	fi
+	_ts=$(now_epoch)
+	write_kv_file "$RUN_DIR/pre-suspend" \
+		"POWERED=$_powered" \
+		"HCI_PRESENT=$_present" \
+		"TIME=$_ts" \
+		"BOOT_ID=$(boot_id)"
+	log "pre-suspend recorded POWERED=$_powered HCI_PRESENT=$_present"
+}
+
+schedule_check() {
+	ensure_dirs
+	_ts=$(now_epoch)
+	_rid="$(boot_id)-$_ts"
+	write_kv_file "$RUN_DIR/resume-id" "RESUME_ID=$_rid" "TIME=$_ts"
+	if [ "$DRY_RUN" = 1 ]; then
+		log "dry-run: would start fp5-bt-resume-recovery.service (resume-id=$_rid)"
+		return 0
+	fi
+	if ! "$SYSTEMCTL" start fp5-bt-resume-recovery.service; then
+		log "systemctl start fp5-bt-resume-recovery.service failed; running check in the background is not done from this hook"
+		return 1
+	fi
+	log "scheduled fp5-bt-resume-recovery.service (resume-id=$_rid)"
+}
+
+same_cycle_already() {
+	_last=$STATE_DIR/last-cycle
+	[ -f "$_last" ] || return 1
+	_last_id=$(read_kv "$_last" RESUME_ID)
+	_this_id=$(read_kv "$RUN_DIR/resume-id" RESUME_ID)
+	if [ -n "$_last_id" ] && [ -n "$_this_id" ] && [ "$_last_id" = "$_this_id" ]; then
+		return 0
+	fi
+	# Debounce hook+watch races without blocking the next real resume.
+	_last_t=$(read_kv "$_last" TIME)
+	_last_boot=$(read_kv "$_last" BOOT_ID)
+	_now=$(now_epoch)
+	if [ -n "$_last_t" ] && [ "$_last_boot" = "$(boot_id)" ]; then
+		_delta=$((_now - _last_t))
+		if [ "$_delta" -ge 0 ] && [ "$_delta" -lt "$MIN_INTERVAL_SEC" ]; then
+			return 0
+		fi
+	fi
+	return 1
+}
+
+mark_cycle() {
+	# mark_cycle RESULT
+	ensure_dirs
+	_rid=$(read_kv "$RUN_DIR/resume-id" RESUME_ID)
+	[ -n "$_rid" ] || _rid="ad-hoc-$(now_epoch)"
+	write_kv_file "$STATE_DIR/last-cycle" \
+		"RESUME_ID=$_rid" \
+		"TIME=$(now_epoch)" \
+		"RESULT=$1" \
+		"BOOT_ID=$(boot_id)"
+}
+
+notify_allowed() {
+	_last=$(read_kv "$STATE_DIR/last-notify" TIME)
+	[ -n "$_last" ] || return 0
+	_now=$(now_epoch)
+	_delta=$((_now - _last))
+	[ "$_delta" -ge "$NOTIFY_BACKOFF_SEC" ]
+}
+
+send_notification() {
+	if [ "$DRY_RUN" = 1 ]; then
+		log "dry-run: would notify '$NOTIFY_TITLE' — $NOTIFY_BODY"
+		return 0
+	fi
+	if [ "$SIMULATE_DOWN" = 1 ] && [ "$NOTIFY_TEST" != 1 ]; then
+		log "simulate-down: skipping notification (pass --notify-test to send it)"
+		return 0
+	fi
+	if ! notify_allowed; then
+		log "notification suppressed (backoff ${NOTIFY_BACKOFF_SEC}s): $NOTIFY_TITLE"
+		return 0
+	fi
+	_uid=$("$ID_CMD" -u "$NOTIFY_USER" 2>/dev/null || true)
+	if [ -z "$_uid" ] || [ ! -S "/run/user/$_uid/bus" ]; then
+		log "cannot send Phosh notification: no session bus for $NOTIFY_USER"
+		return 1
+	fi
+	if ! "$RUNUSER" -u "$NOTIFY_USER" -- env \
+		"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/${_uid}/bus" \
+		"DISPLAY=" \
+		"$NOTIFY_SEND" \
+		--app-name=Bluetooth \
+		--urgency=normal \
+		--icon=bluetooth-disabled \
+		"$NOTIFY_TITLE" \
+		"$NOTIFY_BODY"; then
+		log "notify-send failed"
+		return 1
+	fi
+	write_kv_file "$STATE_DIR/last-notify" "TIME=$(now_epoch)" "TITLE=$NOTIFY_TITLE"
+	log "sent Phosh notification: $NOTIFY_TITLE"
+}
+
+set_powered_true() {
+	if [ "$DRY_RUN" = 1 ] || [ "$SIMULATE_DOWN" = 1 ]; then
+		log "dry-run/simulate: would set $BLUEZ_PATH Powered=true"
+		return 1
+	fi
+	if "$BUSCTL" --system set-property "$BLUEZ_DEST" "$BLUEZ_PATH" "$BLUEZ_IFACE" Powered b true; then
+		"$SLEEP_CMD" 2
+		if adapter_powered; then
+			return 0
+		fi
+	fi
+	if command -v "$BLUETOOTHCTL" >/dev/null 2>&1; then
+		if "$BLUETOOTHCTL" power on; then
+			"$SLEEP_CMD" 2
+			if adapter_powered; then
+				return 0
+			fi
+		fi
+	fi
+	return 1
+}
+
+rfkill_cycle() {
+	if [ "$DRY_RUN" = 1 ] || [ "$SIMULATE_DOWN" = 1 ]; then
+		log "dry-run/simulate: would rfkill block/unblock bluetooth once"
+		return 1
+	fi
+	log "rfkill block/unblock bluetooth once"
+	"$RFKILL" block bluetooth || true
+	"$SLEEP_CMD" 1
+	"$RFKILL" unblock bluetooth || {
+		log "rfkill unblock bluetooth failed; leaving a clear log, not retrying unbind"
+		return 1
+	}
+	"$SLEEP_CMD" 3
+	set_powered_true
+}
+
+should_attempt() {
+	# Decide whether a DOWN adapter should be recovered.
+	# Yes: it was Powered before this suspend, or the kernel retried
+	# BT power / hit an 0x0c01 timeout since that record (or this boot
+	# if there is no pre-suspend file).
+	# No: pre-suspend said Powered=no and there is no kernel signature.
+	_pre=$RUN_DIR/pre-suspend
+	_since=
+	if [ -f "$_pre" ]; then
+		_ptime=$(read_kv "$_pre" TIME)
+		if [ -n "$_ptime" ]; then
+			_since="@$_ptime"
+		fi
+		_pre_powered=$(read_kv "$_pre" POWERED)
+	else
+		_pre_powered=
+	fi
+	_sig=
+	if _sig=$(kernel_sig_since "$_since"); then
+		log "kernel signature: $_sig"
+		return 0
+	fi
+	if [ "$_pre_powered" = yes ]; then
+		return 0
+	fi
+	if [ "$_pre_powered" = no ]; then
+		log "hci0 was not Powered before suspend and no kernel retry; no-op"
+		return 1
+	fi
+	# No pre-suspend record (manual start). Only recover if the kernel
+	# already tried and failed, so we do not turn Bluetooth on when the
+	# user left it off.
+	log "no pre-suspend record and no kernel retry signature; no-op"
+	return 1
+}
+
+run_check() {
+	ensure_dirs
+	exec 9>"$RUN_DIR/lock"
+	if command -v flock >/dev/null 2>&1; then
+		if ! flock -n 9; then
+			log "another check holds the lock; skip"
+			return 0
+		fi
+	fi
+
+	if [ ! -f "$RUN_DIR/resume-id" ]; then
+		write_kv_file "$RUN_DIR/resume-id" "RESUME_ID=$(boot_id)-$(now_epoch)" "TIME=$(now_epoch)"
+	fi
+
+	if [ "$DELAY" -gt 0 ] 2>/dev/null; then
+		log "waiting ${DELAY}s before check"
+		"$SLEEP_CMD" "$DELAY"
+	fi
+
+	if same_cycle_already; then
+		log "already ran one attempt cycle for this resume; skip"
+		return 0
+	fi
+
+	if adapter_powered; then
+		log "hci0 is Powered; no-op"
+		mark_cycle noop-powered
+		return 0
+	fi
+
+	log "hci0 is DOWN (Powered=false or adapter missing)"
+	if ! should_attempt; then
+		mark_cycle skipped-not-expected
+		return 0
+	fi
+
+	log "attempt 1: Adapter1 Powered=true"
+	if set_powered_true && adapter_powered; then
+		log "recovered: Powered=true after power on"
+		mark_cycle powered-on
+		return 0
+	fi
+
+	log "attempt 2: rfkill block/unblock bluetooth once"
+	if rfkill_cycle && adapter_powered; then
+		log "recovered: Powered=true after rfkill cycle"
+		mark_cycle rfkill-recovered
+		return 0
+	fi
+
+	log "recovery failed: hci0 still DOWN. A reboot is needed. Not unbinding hci_uart_qca, not restarting bluetooth.service, not rebooting."
+	send_notification || true
+	mark_cycle failed
+	return 0
+}
+
+run_watch() {
+	log "watching kernel journal for '$KERNEL_RETRY_RE' or '$KERNEL_TIMEOUT_RE'"
+	# -n 0: do not replay historical lines (a past death must not fire now).
+	"$JOURNALCTL" --system -b -k -f -n 0 -o cat --no-pager 2>/dev/null | while IFS= read -r _line; do
+		case $_line in
+			*"Retry BT power ON"*|*"0x0c01 tx timeout"*)
+				log "watch matched: $_line"
+				if [ "$DRY_RUN" = 1 ]; then
+					log "dry-run: would schedule a check"
+					continue
+				fi
+				"$SYSTEMCTL" start fp5-bt-resume-recovery.service || log "watch: systemctl start failed"
+				;;
+		esac
+	done
+}
+
+# --- args ---
+while [ $# -gt 0 ]; do
+	case $1 in
+		--pre-suspend) ACTION=pre-suspend ;;
+		--schedule) ACTION=schedule ;;
+		--check) ACTION=check ;;
+		--watch) ACTION=watch ;;
+		--dry-run) DRY_RUN=1 ;;
+		--simulate-down) SIMULATE_DOWN=1 ;;
+		--notify-test) NOTIFY_TEST=1 ;;
+		--delay=*) DELAY=${1#--delay=} ;;
+		--delay)
+			[ $# -ge 2 ] || die_usage "missing value for --delay"
+			DELAY=$2
+			shift
+			;;
+		-h|--help) usage; exit 0 ;;
+		*) die_usage "unknown argument: $1" ;;
+	esac
+	shift
+done
+
+case $DELAY in
+	''|*[!0-9]*) die_usage "--delay must be a non-negative integer" ;;
+esac
+
+# simulate-down never changes adapter/rfkill (set_powered_true / rfkill_cycle
+# already no-op when SIMULATE_DOWN=1).
+case $ACTION in
+	pre-suspend) record_pre_suspend ;;
+	schedule) schedule_check ;;
+	check) run_check ;;
+	watch) run_watch ;;
+	*) die_usage "internal error: action $ACTION" ;;
+esac
