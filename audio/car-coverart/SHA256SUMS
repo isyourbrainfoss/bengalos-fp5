@@ -15,3 +15,14 @@ f73b0b5e54b79274c2fcdf73ea9b3fbfa1bfc627c17614f8189d9029fe113856  fp5-coverart-o
 # Installed as /var/lib/fp5-oot/coverart/obexd-0.26.1127.1; /var/lib/fp5-oot/coverart/obexd is obexd-selector.
 090e06f5efc55b51d0eb7c1199116812e608f21ecc59736acc38a5b4f7fc446a  obexd-0.26.1127.1
 e674c4c370dd99b095a2a7c4dcb17a853cbd45b81b31ad36217e9c0ec54228b1  obexd-selector
+# 30 Nov 2026, forky rebuild of obexd for BengalOS 0.26.1127.2: cover art
+# plus gnome-calls PBAP history (ich/och/mch/cch). Same EDS SONAMEs as
+# 1127.1 (.so.5 / .so.28) plus libsqlite3.so.0. bluetoothd and
+# fp5-coverart-prepare are byte-identical to the 20 Nov / 28 Nov builds.
+# Installed as /var/lib/fp5-oot/coverart/obexd-0.26.1127.2; the selector
+# (e674c4c3) is unchanged. Branch feat/car-coverart-pbap-history.
+867495effb27945da55a9a1ca26d90dda4896e50775166bbde270fdd1b1281e0  obexd-0.26.1127.2
+867495effb27945da55a9a1ca26d90dda4896e50775166bbde270fdd1b1281e0  obexd
+cf6284f56a94f93e0955790ef8fc1953a97c08cde47239f7777962e7e25949c5  pbap-counts
+84ea013e9868b29711da180a6cf78c42ccf2994a4c8882e461aed71711d30c13  install-obexd-version.sh
+8c3f0a1a3f0ab0cf896f8acce40048e561604c7513f9fa1eb8d94e60a7ff4989  rollback-obexd-version.sh

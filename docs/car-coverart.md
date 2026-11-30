@@ -279,3 +279,8 @@ as bluetoothd failing to exec, and rollback puts the stock daemon back.
 | `audio/car-coverart/install.sh` | drop-ins under `/var/lib/fp5-oot`, no `/usr` writes |
 | `audio/car-coverart/rollback.sh` | dry-run unless `--apply` |
 | `audio/car-coverart/COMBINE-WITH-PBAP.md` | one obexd, separate plugins |
+
+## Call history (PBAP)
+
+Combined into this obexd on `feat/car-coverart-pbap-history`. See `audio/car-coverart/COMBINE-WITH-PBAP.md`.
+Contacts stay on EDS. `ich`/`och`/`mch`/`cch` come from gnome-calls `records.db`. Install with `install-obexd-version.sh`; it replaces only `obexd-$VERSION_ID` and never restarts bluetoothd, PipeWire or WirePlumber. The car may need a phone-book refresh or a re-pair.

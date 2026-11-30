@@ -36,7 +36,7 @@ apt-get build-dep -y bluez
 # run before any :arm64 -dev install.
 apt-get install -y --no-install-recommends \
 	libglib2.0-dev libdbus-1-dev libical-dev libreadline-dev \
-	libgdk-pixbuf-2.0-dev libcurl4-openssl-dev libjpeg-dev libpng-dev
+	libgdk-pixbuf-2.0-dev libcurl4-openssl-dev libjpeg-dev libpng-dev 	libsqlite3-dev
 
 WORKDIR=/tmp/bluez-build
 rm -rf "$WORKDIR"
@@ -55,6 +55,11 @@ echo "=== apply 0001 ==="
 patch -p1 --forward --batch --fuzz=0 < "$SRC/patches/0001-Add-cover-art-support.patch"
 echo "=== apply 0002 ==="
 patch -p1 --forward --batch --fuzz=0 < "$SRC/patches/0002-coverart-thumbnail-http-and-empty-url.patch"
+
+echo "=== copy gnome-calls PBAP sources ==="
+cp "$SRC/pbap/src/phonebook-calls.c" 	"$SRC/pbap/src/phonebook-calls.h" 	"$SRC/pbap/src/phonebook-calls-ebook.inc" 	obexd/plugins/
+echo "=== apply 0003 ==="
+patch -p1 --forward --batch --fuzz=0 < "$SRC/patches/0003-obexd-gnome-calls-history.patch"
 
 # The release tarball builds from Makefile.in. 0001 edits Makefile.obexd,
 # which automake inlines. Without this, bip-avrcp.c is never compiled.
@@ -123,6 +128,9 @@ gcc -Wall -Wextra -O2 -o "$OUT/test-coverart" \
 	$(pkg-config --cflags --libs gdk-pixbuf-2.0 glib-2.0)
 run_test test-coverart "$OUT/test-coverart" "$OUT/fp5-coverart-prepare.amd64"
 
+gcc -std=c11 -Wall -Wextra -Werror -O2 -g -I "$SRC/pbap/src" 	-o "$OUT/test_calls" 	"$SRC/tests/test_calls.c" "$SRC/pbap/src/phonebook-calls.c" 	$(pkg-config --cflags --libs sqlite3)
+run_test test_calls "$OUT/test_calls"
+
 cd ..
 
 echo "=== arm64 dev packages ==="
@@ -146,6 +154,7 @@ libgdk-pixbuf-2.0-dev:arm64
 libcurl4-openssl-dev:arm64
 libjpeg-dev:arm64
 libpng-dev:arm64
+libsqlite3-dev:arm64
 zlib1g-dev:arm64
 libffi-dev:arm64
 libmount-dev:arm64
@@ -179,6 +188,8 @@ chmod 755 /usr/local/bin/aarch64-linux-gnu-pkg-config
 echo "=== arm64 configure ==="
 mkdir build-arm64
 cd build-arm64
+# phonebook-calls.c is included into phonebook-ebook.c; link sqlite.
+export LIBS="-lsqlite3"
 # Defaults keep A2DP, AVRCP, HFP and the other phone profiles on.
 # phonebook=ebook matches BengalOS EDS. Debian's default is dummy.
 ../configure --host=aarch64-linux-gnu \
@@ -219,6 +230,8 @@ aarch64-linux-gnu-gcc -Wall -Wextra -O2 -o "$OUT/fp5-coverart-prepare" \
 	$(aarch64-linux-gnu-pkg-config --cflags --libs \
 		gdk-pixbuf-2.0 libcurl libjpeg libpng glib-2.0)
 
+aarch64-linux-gnu-gcc -std=c11 -Wall -Wextra -O2 -I "$SRC/pbap/src" 	-o "$OUT/pbap-counts" 	"$SRC/tests/pbap-counts.c" "$SRC/pbap/src/phonebook-calls.c" 	$(aarch64-linux-gnu-pkg-config --cflags --libs sqlite3)
+
 aarch64-linux-gnu-readelf -h "$OUT/bluetoothd" > "$OUT/readelf-bluetoothd.txt"
 aarch64-linux-gnu-readelf -h "$OUT/obexd" > "$OUT/readelf-obexd.txt"
 aarch64-linux-gnu-readelf -h "$OUT/fp5-coverart-prepare" > "$OUT/readelf-prepare.txt"
@@ -238,16 +251,25 @@ cp "$SRC/systemd/user/obex.service.d/fp5-coverart.conf" \
 	"$OUT/fp5-coverart-obex.conf"
 cp "$SRC/install.sh" "$OUT/install.sh"
 cp "$SRC/rollback.sh" "$OUT/rollback.sh"
-chmod 755 "$OUT/install.sh" "$OUT/rollback.sh" \
-	"$OUT/bluetoothd" "$OUT/obexd" "$OUT/fp5-coverart-prepare"
+cp "$SRC/install-obexd-version.sh" "$OUT/install-obexd-version.sh"
+cp "$SRC/rollback-obexd-version.sh" "$OUT/rollback-obexd-version.sh"
+cp "$SRC/obexd-selector" "$OUT/obexd-selector"
+chmod 755 "$OUT/install.sh" "$OUT/rollback.sh" 	"$OUT/install-obexd-version.sh" "$OUT/rollback-obexd-version.sh" 	"$OUT/obexd-selector" 	"$OUT/bluetoothd" "$OUT/obexd" "$OUT/fp5-coverart-prepare" 	"$OUT/pbap-counts"
 
 python3 - << 'PY'
 import sys
 need = {
     "bluetoothd": (b"mpris:artUrl", b"AVRCP Cover Art", b"ImgHandle"),
-    "obexd": (b"fp5-coverart-prepare", b"AVRCP Cover Art server", b"mpris:artUrl"),
+    "obexd": (
+        b"fp5-coverart-prepare",
+        b"AVRCP Cover Art server",
+        b"mpris:artUrl",
+        b"X-IRMC-CALL-DATETIME",
+        b"database open failed",
+    ),
     "fp5-coverart-prepare": (b"fp5-coverart-prepare:",),
 }
+need["pbap-counts"] = (b"ich=", b"mch=", b"cch=")
 for p, needles in need.items():
     b = open("/out/" + p, "rb").read()
     if b[:4] != b"\x7fELF" or b[18] != 183 or b[4] != 2:
@@ -255,21 +277,19 @@ for p, needles in need.items():
     for n in needles:
         if n not in b:
             sys.exit("%s missing %r (plugin not linked?)" % (p, n))
-print("arm64 elf ok, cover-art strings present")
+print("arm64 elf ok, cover-art and pbap-history strings present")
 PY
 
 cd "$OUT"
-sha256sum bluetoothd obexd fp5-coverart-prepare \
-	fp5-coverart-bluetooth.conf fp5-coverart-obex.conf \
-	install.sh rollback.sh | tee SHA256SUMS
+sha256sum bluetoothd obexd fp5-coverart-prepare pbap-counts 	fp5-coverart-bluetooth.conf fp5-coverart-obex.conf 	install.sh rollback.sh 	install-obexd-version.sh rollback-obexd-version.sh 	obexd-selector | tee SHA256SUMS
 
 {
 	echo "image: debian:forky"
 	echo "built: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 	echo "source: $(head -1 /tmp/bluez-build/bluez-*/debian/changelog | head -1)"
-	echo "phonebook: ebook"
+	echo "phonebook: ebook + gnome-calls history (ich/och/mch/cch)"
 	echo "mesh: disabled (bluetooth-meshd is not replaced)"
-	echo "tests: test-avrcp test-gobex-header test-gobex-packet test-gobex-img-handle test-coverart"
+	echo "tests: test-avrcp test-gobex-header test-gobex-packet test-gobex-img-handle test-coverart test_calls"
 } > "$OUT/BUILDINFO.txt"
 # changelog path has a glob; rewrite it properly
 head -1 /tmp/bluez-build/bluez-*/debian/changelog > "$OUT/bluez-changelog-line.txt"
