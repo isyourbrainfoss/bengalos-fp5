@@ -1397,6 +1397,104 @@ items:
           - "0xa9000000"
           - "0x200000"
 
+  - id: fp5-pstore-ramoops-image
+    name: "Built UKI carries ramoops, the pstore cmdline, and no oops=panic"
+    why: "The source fragment is not enough. The image that will be installed must have PSTORE_RAM in the kernel, the FP5 DTB ramoops node at 0xa9000000, and a default cmdline of pstore.backend=ramoops panic=10 mem_sleep_default=s2idle. oops=panic is forbidden: a non-fatal oops must not reboot the phone and drop a call. ramoops max-reason 2 still records oopses."
+    branch: "feat/fp5-1127.1-pstore"
+    commit: ""
+    where: "UKI .cmdline (first, the default profile), .dtbauto, and .linux IKCFG or the modules config"
+    upstreamable: later
+    upstreamable_reason: "Same carry as fp5-pstore-ramoops, checked on the built UKI."
+    scope: image
+    profiles:
+      - daily
+    required: true
+    needs_uki: true
+    status_on_phone_20261126: missing
+    note: "Skipped with a loud reason when --uki is not passed, so a sysext-only run stays green. Pass --uki and, when you have one, --tree of the extracted usr. fp5-pstore-ramoops stays the source-fragment item."
+    checks:
+      - kind: uki-cmdline
+        contains:
+          - "pstore.backend=ramoops"
+          - "panic=10"
+          - "mem_sleep_default=s2idle"
+        absent:
+          - "oops=panic"
+          - "no_console_suspend"
+          - "pm_debug_messages"
+          - "loglevel=8"
+      - kind: uki-dtb
+        contains:
+          - "ramoops@a9000000"
+        reg_hex: "00000000a90000000000000000200000"
+      - kind: uki-kconfig
+        contains:
+          - "CONFIG_PSTORE_RAM=y"
+          - "CONFIG_PSTORE_CONSOLE=y"
+          - "CONFIG_PSTORE_PMSG=y"
+          - "CONFIG_PM_DEBUG=y"
+          - "CONFIG_PM_SLEEP_DEBUG=y"
+          - "CONFIG_REED_SOLOMON=y"
+          - "CONFIG_EFI_VARS_PSTORE_DEFAULT_DISABLE=y"
+
+  - id: fp5-uki-initrd-modules
+    name: "UKI initrd unpacks the kernel-modules archive"
+    why: "Hygiene gate, not the 1127.1 root cause. ukify pads each --initrd to 4 bytes with NUL; the kernel unpack_to_rootfs skips that NUL, but zstdcat and strict tools stop there, so the modules archive cannot be audited. The image build joins the initrds into one --initrd and this check requires adjacent zstd frames plus dm-verity, panel-raydium-rm692e5 and modules.dep. The 1127.1 black screen was the masked usr transfers (see fp5-usr-transfers-live)."
+    branch: "fix/fp5-1127.2-initrd-gate"
+    commit: ""
+    where: "UKI .initrd, checked by feed/sc7280/check-uki-initrd.py"
+    upstreamable: no
+    upstreamable_reason: "The pad is ukify joining two compressed initrds. The image build joins them first and passes one --initrd. This check stops a gapped UKI from being staged."
+    scope: image
+    profiles:
+      - feed
+      - daily
+    required: true
+    needs_uki: true
+    status_on_phone_20261126: missing
+    note: "Baseline 59 is the .ko count in BengalOS_0.26.1124.3.efi. min_percent 80 still allows 58 (reed_solomon built-in on 7.2.8-fp5.2). 0.26.1127.1 fails on the NUL gap. Skipped when --uki is not passed."
+    checks:
+      - kind: uki-initrd
+        baseline: 59
+        min_percent: 80
+        require:
+          - "modules.dep"
+          - "dm-verity"
+          - "panel-raydium-rm692e5"
+
+  - id: fp5-usr-transfers-live
+    name: "usr, usr-verity, usr-verity-sig and UKI transfers are live"
+    why: "0.26.1127.1 booted black because /etc/sysupdate.d/10/11/12 were symlinks to /dev/null. cp -a wrote the bundle transfers through the symlinks into /dev/null, so systemd-sysupdate installed the UKI and sysexts but no usr, and the UKI waited for a BengalOS-0.26.1127.1 partition that did not exist. Unmasked on the phone 28 Nov 18:08."
+    branch: "fix/fp5-usr-transfer-gate"
+    commit: ""
+    where: "/etc/sysupdate.d/10-usr-verity-sig.transfer, 11-usr-verity.transfer, 12-usr.transfer, 20-uki.transfer; gated by feed/sc7280/check-usr-transfers.sh in stage-release.sh and the phone bundle apply.sh"
+    upstreamable: no
+    upstreamable_reason: "Local update-bundle policy."
+    scope: on-device
+    required: true
+    status_on_phone_20261126: missing
+    note: "classify_stat follows the symlink, so a /dev/null mask is not a regular file and fails. stage-release.sh checks feed/sc7280/bundle/sysupdate.d offline with the same rules."
+    checks:
+      - kind: text
+        path: /etc/sysupdate.d/10-usr-verity-sig.transfer
+        contains:
+          - "MatchPartitionType=usr-verity-sig"
+          - "usr-verity-sig.raw.xz"
+      - kind: text
+        path: /etc/sysupdate.d/11-usr-verity.transfer
+        contains:
+          - "MatchPartitionType=usr-verity\n"
+          - "usr-verity.raw.xz"
+      - kind: text
+        path: /etc/sysupdate.d/12-usr.transfer
+        contains:
+          - "MatchPartitionType=usr\n"
+          - "usr.raw.xz"
+      - kind: text
+        path: /etc/sysupdate.d/20-uki.transfer
+        contains:
+          - "efi.xz"
+
   - id: pstore-plain
     name: "pstore plain note"
     why: "Listed in AVVIK section 4 as a pointer, not a file this check can see."

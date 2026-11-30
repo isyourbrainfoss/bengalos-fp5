@@ -81,7 +81,9 @@ set -e
 [ "$rc" = 1 ] || fail "empty sysext dir exit $rc"
 echo "$out" | grep -q 'SKIP: fp5-volte-modules' || fail "volte was not skipped on fp5+"
 echo "$out" | grep -q 'MISSING: fp5-volte-modules' && fail "volte failed a 1124.3 uname"
-echo "$out" | grep -E 'car-hotspot|ticket-box|fp5-ims-units|quiet-hours' && fail "on-device item leaked into sysext mode"
+echo "$out" | grep -E 'car-hotspot|ticket-box|fp5-ims-units|quiet-hours|fp5-health|fp5-usr-transfers-live' && fail "on-device item leaked into sysext mode"
+echo "$out" | grep -q 'SKIP: fp5-pstore-ramoops-image — uki not given' || fail "needs_uki item was not skipped: $out"
+echo "$out" | grep -q 'SKIP: fp5-uki-initrd-modules — uki not given' || fail "initrd item was not skipped without --uki: $out"
 echo "$out" | grep -q 'MISSING: mm-keep-ims-bearer' || fail "unreadable raw did not fail keep-ims"
 echo "$out" | grep -q 'fsck.erofs' || fail "extract failure was not loud: $out"
 say "sysext-dir skips on-device items and volte-modules on the fp5+ uname"
@@ -165,7 +167,7 @@ printf 'calls_pick_tel_default_origin\n' > "$D/usr/bin/gnome-calls"
 out=$("$CHECK" --tree "$D" --version 0.26.1124.3 --kernel-uname '7.2.8-sc7280-fp5+' --profile daily)
 echo "$out" | grep -q 'MISSING:' && fail "daily fixture failed: $out"
 echo "$out" | grep -q 'SKIP: fp5-volte-modules' || fail "daily fixture did not skip volte"
-echo "$out" | grep -q 'SUMMARY: required=45 passed=10 missing=0 skipped=35' || fail "daily summary: $out"
+echo "$out" | grep -q 'SUMMARY: required=51 passed=10 missing=0 skipped=41' || fail "daily summary: $out"
 echo "$out" | grep -q 'WARN: fp5-gnome-calls-prefer-ims' || fail "expected warn for imsd origin name: $out"
 say "daily fixture passes with volte skipped"
 
@@ -218,7 +220,95 @@ bash -n "$ROOT/feed/auto/fp5-feed-auto.sh" || fail "fp5-feed-auto.sh syntax"
 grep -q 'check-carried-fixes-sysexts' "$ROOT/feed/auto/fp5-feed-auto.sh" || fail "hook missing"
 grep -q -- '--profile feed' "$ROOT/feed/auto/fp5-feed-auto.sh" || fail "hook missing --profile feed"
 grep -q 'carried-fixes:' "$ROOT/feed/auto/fp5-feed-auto.sh" || fail "hook does not fail closed"
-say "fp5-feed-auto.sh hook parses"
+# The sc7280 stop sits after the feed index is fetched and before the hook.
+gate=$(grep -n 'feed has switched to sc7280 lineage' "$ROOT/feed/auto/fp5-feed-auto.sh" | head -1 | cut -d: -f1)
+hook=$(grep -n 'check-carried-fixes-sysexts' "$ROOT/feed/auto/fp5-feed-auto.sh" | head -1 | cut -d: -f1)
+[ -n "$gate" ] && [ -n "$hook" ] && [ "$gate" -lt "$hook" ] || fail "sc7280 stop is not before the carried-fixes hook (gate=$gate hook=$hook)"
+grep -q 'BengalOS_\[0-9\]' "$ROOT/feed/auto/fp5-feed-auto.sh" || fail "sc7280 stop regex missing"
+SUMS=$TMP/sums
+printf '%s\n' 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  BengalOS_0.26.1114.1.efi.xz' > "$SUMS"
+if grep -Eq '[[:space:]]BengalOS_[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\.usr\.raw\.xz$' "$SUMS"; then
+  fail "efi-only index tripped the sc7280 stop"
+fi
+printf '%s\n' 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  BengalOS_0.26.1114.1.usr-verity.raw.xz' >> "$SUMS"
+if grep -Eq '[[:space:]]BengalOS_[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\.usr\.raw\.xz$' "$SUMS"; then
+  fail "usr-verity name tripped the sc7280 stop"
+fi
+printf '%s\n' 'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc  BengalOS_0.26.1127.1.usr.raw.xz' >> "$SUMS"
+grep -Eq '[[:space:]]BengalOS_[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\.usr\.raw\.xz$' "$SUMS" || fail "usr.raw.xz did not trip the sc7280 stop"
+say "fp5-feed-auto.sh hook parses and stops on a sc7280 usr"
+
+# stage-release.sh calls the checker with --uki and fail-closes before upload
+bash -n "$ROOT/feed/sc7280/stage-release.sh" || fail "stage-release.sh syntax"
+python3 - "$ROOT/feed/sc7280/stage-release.sh" << 'PY' || fail "stage-release gate shape"
+import sys
+text = open(sys.argv[1]).read()
+assert text.startswith("#!/bin/bash\n")
+head, _, _rest = text.partition("fail()")
+if "set -euo pipefail" not in head:
+    raise SystemExit("pipefail is not set before fail()")
+c = text.find('"$CHECK" --sysext-dir')
+d = text.find('echo "DRYRUN_OK')
+u = text.find("gh release upload")
+if not (0 < c < d < u):
+    raise SystemExit("checker is not before DRYRUN_OK and upload: %s %s %s" % (c, d, u))
+block = text[c:d]
+for needle in ("--profile daily", '--uki "$UKI"', "--kernel-uname", "| tee ", "|| fail "):
+    if needle not in block:
+        raise SystemExit("sysext gate missing %r" % needle)
+if "7.2.8-sc7280-fp5+" not in text:
+    raise SystemExit("kernel uname default missing")
+if "CHECK_FAILED" not in text:
+    raise SystemExit("no CHECK_FAILED")
+# --publish is after the gates. The upload is the only gh release upload.
+if text.find("--publish") < 0:
+    raise SystemExit("no --publish")
+PY
+say "stage-release.sh fail-closes on the daily --uki checker"
+
+# --uki omitted skips needs_uki items (exit 0: a skip is not a failure)
+mkdir -p "$TMP/nouki"
+out=$("$CHECK" --sysext-dir "$TMP/nouki" --version 0.26.1124.3 \
+  --kernel-uname '7.2.8-sc7280-fp5+' --profile daily \
+  --only fp5-pstore-ramoops-image,fp5-uki-initrd-modules)
+echo "$out" | grep -q 'SKIP: fp5-pstore-ramoops-image — uki not given' || fail "pstore image not skipped: $out"
+echo "$out" | grep -q 'SKIP: fp5-uki-initrd-modules — uki not given' || fail "initrd not skipped: $out"
+echo "$out" | grep -q 'MISSING:' && fail "needs_uki items failed without --uki: $out"
+echo "$out" | grep -q 'SUMMARY: required=2 passed=0 missing=0 skipped=2' || fail "needs_uki skip summary: $out"
+say "--uki omitted skips needs_uki items"
+
+# A small synthetic PE is enough to parse .cmdline. A realistic UKI is not required.
+python3 - "$TMP/oops.efi" << 'PY' || fail "could not write synthetic UKI"
+import struct, sys
+sections = [(b".cmdline", b"panic=10 oops=panic pstore.backend=ramoops mem_sleep_default=s2idle\x00")]
+e_lfanew = 0x80
+dos = bytearray(e_lfanew)
+dos[0:2] = b"MZ"
+struct.pack_into("<I", dos, 0x3C, e_lfanew)
+coff = bytearray(20)
+struct.pack_into("<HH", coff, 0, 0xAA64, len(sections))
+struct.pack_into("<H", coff, 16, 0)
+raw = e_lfanew + 4 + 20 + 40 * len(sections)
+headers = bytearray()
+blobs = []
+for name, blob in sections:
+    h = bytearray(40)
+    h[0:len(name)] = name
+    struct.pack_into("<IIII", h, 8, len(blob), 0x1000, len(blob), raw)
+    headers += h
+    blobs.append(blob)
+    raw += len(blob)
+body = bytes(dos) + b"PE\x00\x00" + bytes(coff) + bytes(headers) + b"".join(blobs)
+open(sys.argv[1], "wb").write(body)
+PY
+set +e
+out=$("$CHECK" --tree "$TMP/nouki" --uki "$TMP/oops.efi" --only fp5-pstore-ramoops-image)
+rc=$?
+set -e
+[ "$rc" = 1 ] || fail "oops=panic UKI exit $rc (want 1): $out"
+echo "$out" | grep -q 'MISSING: fp5-pstore-ramoops-image' || fail "oops UKI did not fail the image item: $out"
+echo "$out" | grep -q 'oops=panic' || fail "oops UKI did not name the forbidden token: $out"
+say "synthetic UKI cmdline with oops=panic fails fp5-pstore-ramoops-image"
 
 # --- real raws, read-only, when fsck.erofs works ---
 setup_fsck() {
@@ -355,5 +445,23 @@ set -e
 cp "$V/var/lib/y/obexd-0.26.1124.3" "$V/var/lib/y/obexd-0.26.1127.1"
 out=$("$CHECK" --manifest "$TMP/ver.yaml" --tree "$V" --all-scopes --root "$V") || fail "per-version obexd failed: $out"
 say "\${VERSION_ID} paths follow the running image"
+
+# a /dev/null mask is not a live usr transfer
+M=$TMP/mask
+mkdir -p "$M/etc/sysupdate.d"
+for f in 11-usr-verity.transfer 12-usr.transfer 20-uki.transfer; do
+  printf 'MatchPattern=x\n' > "$M/etc/sysupdate.d/$f"
+done
+printf 'MatchPartitionType=usr-verity\nusr-verity.raw.xz\n' > "$M/etc/sysupdate.d/11-usr-verity.transfer"
+printf 'MatchPartitionType=usr\nusr.raw.xz\n' > "$M/etc/sysupdate.d/12-usr.transfer"
+printf 'efi.xz\n' > "$M/etc/sysupdate.d/20-uki.transfer"
+ln -s /dev/null "$M/etc/sysupdate.d/10-usr-verity-sig.transfer"
+set +e
+out=$("$CHECK" --tree "$M" --all-scopes --root "$M" --only fp5-usr-transfers-live)
+rc=$?
+set -e
+[ "$rc" = 1 ] || fail "masked usr transfer exit $rc: $out"
+echo "$out" | grep -q 'not a regular file' || fail "dev-null mask was accepted: $out"
+say "/dev/null transfer mask fails fp5-usr-transfers-live"
 
 echo "ALL TESTS PASSED"

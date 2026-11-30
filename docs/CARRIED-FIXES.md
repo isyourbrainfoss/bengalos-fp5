@@ -29,7 +29,13 @@ scripts/check-carried-fixes --list               # print the inventory
 Optional: `--manifest PATH`, `--version VERSION_ID`, `--kernel-uname UNAME`,
 `--json`, `--profile daily|feed` (default `daily`), `--only ID` (repeatable),
 `--all-scopes` (also run on-device checks from a sysext dir or a tree),
-`--image-dir` (same as `--sysext-dir`).
+`--image-dir` (same as `--sysext-dir`), `--uki FILE` (PE UKI for
+`uki-cmdline`, `uki-dtb`, `uki-kconfig`, and `uki-initrd`).
+
+Items with `needs_uki` are skipped out loud (`SKIP: … uki not given`) when
+`--uki` is omitted, so a sysext-only run and `--online` stay usable. Pass
+`--uki` to run them. `oops=panic` on the default cmdline fails
+`fp5-pstore-ramoops-image`.
 
 `--sysext-dir` and `--tree` check `sysext` and `image` items, plus
 `version-conditional` when the kernel uname is known. They do not fail because a
@@ -47,6 +53,28 @@ The sdm845 feed pipeline calls that helper on `$T/sysext/out/$V` after
 `fp5-waydroid-fix` is built and before staging, including on `--dry-run`. It
 passes `--profile feed --version "$V" --kernel-uname "$UNAME"`. A failure is
 `CHECK_FAILED`: nothing is published and `DRYRUN_OK` is not claimed.
+
+Before that work, `feed/auto/fp5-feed-auto.sh` reads the fp5-feed
+`SHA256SUMS`. If any line names `BengalOS_<version>.usr.raw.xz`, it exits
+`CHECK_FAILED` immediately and does not download, build, or publish. That
+name means the feed has switched to the sc7280 lineage. The same gate is in
+the live Saturday copy under `official-20261114/auto/`.
+
+sc7280 versions are staged with `feed/sc7280/stage-release.sh`. `--dry-run`
+is the default. `--publish` uploads only after every gate passes. A gate
+failure prints `CHECK_FAILED`, exits 1, and uploads nothing. `set -euo pipefail`
+is on, so `cmd | tee` does not hide a failing checker.
+
+```sh
+feed/sc7280/stage-release.sh --version VERSION \
+  --image-dir DIR --sysext-dir DIR --uki FILE [--usr-tree DIR]
+
+scripts/check-carried-fixes --sysext-dir DIR --version VERSION \
+  --kernel-uname 7.2.8-sc7280-fp5+ --profile daily --uki FILE
+```
+
+The second command is what `stage-release.sh` runs (and again with
+`--tree USR_TREE --only fp5-pstore-ramoops-image` when `--usr-tree` is set).
 
 The 0.26.1124.3 build scripts are not on this branch. When they are wired, the
 required line (default profile `daily`) is:
@@ -72,14 +100,14 @@ phosh, and gnome-calls are printed as `SKIP` on that profile. Forgetting
 
 ## Counts
 
-74 items, 48 required.
+77 items, 51 required.
 
 | Scope | Items | Required |
 |---|---:|---:|
 | sysext | 10 | 9 |
-| image | 2 | 1 |
+| image | 4 | 3 |
 | version-conditional | 1 | 1 |
-| on-device | 61 | 37 |
+| on-device | 62 | 38 |
 
 ## Phone on 26 Nov 2026
 
@@ -395,6 +423,31 @@ is absent from the raw set.
 - **Phone 2026-11-26:** present
 - **Check:** (1) `/etc/dbus-1/system.d/io.github.isyourbrainfoss.Fp5HfpModem.conf` contains `user="60434"`; sha256 prefix `d2fe6521` is last_known and only warns. (2) `/var/lib/fp5-oot/bin/fp5-hfp-modem-bridge` is a regular file, executable; sha256 prefix `bd72a682` is last_known and only warns. (3) `/var/lib/fp5-oot/bin/fp5_hfp_audio.py` is a regular file; sha256 prefix `fab061b1` is last_known and only warns. (4) `/var/lib/fp5-oot/bin/fp5-hfp-spa-guard` is a regular file, executable; sha256 prefix `6f67aa85` is last_known and only warns. (5) user unit `fp5-hfp-modem-bridge.service` is enabled.
 
+### `hfp-transport-retry`
+
+- **Name:** HFP transport retry and cvsd fallback
+- **Why:** engage() treated a Tesla default sink/source name as success while bluez nodes went to error after a Bluetooth audio transport failure (calls 30 Nov 14:23-14:45).
+- **Branch / commit:** `fix/hfp-transport-retry` `2d0eafbd`
+- **Where:** `${HOME}/.local/share/fp5-hfp-staging-speaker-floor/fp5_hfp_audio.py`. The existing speaker-floor drop-in still runs the staged bridge.
+- **Upstreamable:** no. Local Tesla/imsd HFP bridge behaviour.
+- **Scope:** on-device (checked by --online, and by --all-scopes)
+- **Required:** yes
+- **Phone 2026-11-30:** present (installed 16:37 Europe/Oslo)
+- **Check:** The staged module contains `headset-head-unit-cvsd` and `TRANSPORT_WAIT_MS`. sha256 prefix `3ffab64d` is last_known and only warns.
+- **Note:** Gates the staged module only. oot hashes were not changed.
+
+### `earpiece-route-ramp`
+
+- **Name:** Earpiece amp lowered while hostless voice FE opens
+- **Why:** On the 30 Nov 14:49 handset call, dummystreamhack opened hw:F5,7 into an unmuted earpiece. VoiceMMode1 is hostless ALSA, so the PipeWire sink mute would miss the burst.
+- **Branch / commit:** `fix/earpiece-route-ramp` `32d99c87`
+- **Where:** `${HOME}/.local/share/fp5-earpiece-ramp/fp5-earpiece-ramp` and `${HOME}/.config/systemd/user/dummystreamhack@.service.d/fp5-earpiece-ramp.conf`
+- **Upstreamable:** no. Local dummystreamhack user-unit wrapper.
+- **Scope:** on-device (checked by --online, and by --all-scopes)
+- **Required:** yes
+- **Phone 2026-11-30:** present (installed 16:59 Europe/Oslo)
+- **Check:** (1) The user drop-in contains `fp5-earpiece-ramp pre`. sha256 prefix `d4eed8b9` is last_known and only warns. (2) The helper is executable. sha256 prefix `189368c2` is last_known and only warns.
+- **Note:** User-level drop-in only. oot dummystreamhack and UCM were not changed.
 
 ### `hfp-spa-1.6.11`
 
@@ -1002,6 +1055,43 @@ are absent.
 - **Required:** no, until the pstore UKI (or a later kernel with the same carry) is installed. It is still a must-carry for every new kernel build.
 - **Phone 2026-11-26:** missing (and still missing on 27 Nov 2026)
 - **Check:** The config fragment contains PSTORE_RAM/CONSOLE/PMSG and PM_SLEEP_DEBUG; the DT patch contains ramoops@a9000000 / 2 MiB.
+
+### `fp5-pstore-ramoops-image`
+
+- **Name:** Built UKI carries ramoops, the pstore cmdline, and no oops=panic
+- **Why:** The source fragment is not enough. The image that will be installed must have PSTORE_RAM in the kernel, the FP5 DTB ramoops node at 0xa9000000 (2 MiB), and a default cmdline of `pstore.backend=ramoops panic=10 mem_sleep_default=s2idle`. `oops=panic` is forbidden. ramoops `max-reason` 2 is `KMSG_DUMP_OOPS`, so oopses are still recorded. The default profile must not carry `no_console_suspend`, `pm_debug_messages`, or `loglevel=8`.
+- **Branch / commit:** `feat/fp5-1127.1-pstore`
+- **Where:** UKI `.cmdline` (the first one, which is the default profile), `.dtbauto`, and `.linux` IKCFG or the modules config
+- **Upstreamable:** later. Same carry as `fp5-pstore-ramoops`, checked on the built UKI.
+- **Scope:** image (profiles: daily). Needs `--uki`. Without it the check is skipped out loud, so a sysext-only run stays green.
+- **Required:** yes
+- **Phone 2026-11-26:** missing
+- **Check:** Pass `--uki` (and `--tree` of the extracted usr when you have one). The default cmdline has the three tokens and not the forbidden ones. One `.dtbauto` contains `ramoops@a9000000` and the reg cells for 0xa9000000 size 0x200000. The kernel config has PSTORE_RAM/CONSOLE/PMSG, PM_DEBUG, PM_SLEEP_DEBUG, REED_SOLOMON, and EFI_VARS_PSTORE_DEFAULT_DISABLE built in.
+- **Note:** `fp5-pstore-ramoops` stays the source-fragment item and is not required until that kernel is installed.
+
+### `fp5-uki-initrd-modules`
+
+- **Name:** UKI initrd unpacks the kernel-modules archive
+- **Why:** Hygiene gate, not the cause of the 0.26.1127.1 black screen. ukify pads each `--initrd` to 4 bytes with a NUL. The kernel's `unpack_to_rootfs` skips it, so the modules were loaded; zstdcat and strict auditors stop there, which made the archive look missing. The image build joins the initrds, and this check keeps the `.initrd` auditable. The real cause was the masked usr transfers: see `fp5-usr-transfers-live`.
+- **Branch / commit:** `fix/fp5-1127.2-initrd-gate`
+- **Where:** UKI `.initrd`, via `feed/sc7280/check-uki-initrd.py`. `feed/sc7280/stage-release.sh` runs it before publish, including on `--dry-run`.
+- **Upstreamable:** no. The image build joins the compressed initrds and passes one `--initrd`, so ukify does not insert the NUL. This check is the gate.
+- **Scope:** image (profiles: feed, daily). Needs `--uki`. Without it the check is skipped out loud.
+- **Required:** yes
+- **Phone 2026-11-26:** missing
+- **Check:** Decompress `.initrd` as adjacent zstd frames. A gap fails. The cpio must contain `modules.dep`, `dm-verity`, and `panel-raydium-rm692e5`, and the `.ko` count must be at least 80% of 59 (the 0.26.1124.3 UKI). 58 passes. The checker does not skip NULs.
+
+### `fp5-usr-transfers-live`
+
+- **Name:** usr, usr-verity, usr-verity-sig and UKI transfers are live
+- **Why:** 0.26.1127.1 booted black. `/etc/sysupdate.d/10/11/12` were symlinks to `/dev/null`; `cp -a` wrote the bundle transfers through them, so systemd-sysupdate installed the UKI and sysexts but no usr. The UKI then waited for `BengalOS-0.26.1127.1`, which did not exist. Unmasked on the phone 28 Nov 18:08.
+- **Branch / commit:** `fix/fp5-usr-transfer-gate`
+- **Where:** `/etc/sysupdate.d/10-usr-verity-sig.transfer`, `11-usr-verity.transfer`, `12-usr.transfer`, `20-uki.transfer`. Offline: `feed/sc7280/check-usr-transfers.sh` on `feed/sc7280/bundle/sysupdate.d` in `stage-release.sh`.
+- **Upstreamable:** no. Local update-bundle policy.
+- **Scope:** on-device (checked by --online, and by --all-scopes). A sysext-dir run skips it.
+- **Required:** yes
+- **Phone 2026-11-26:** missing
+- **Check:** Each file is a regular file (a `/dev/null` mask fails, because `stat` follows the symlink) and names its partition type and `.raw.xz` / `.efi.xz` source.
 
 ### `pstore-plain`
 

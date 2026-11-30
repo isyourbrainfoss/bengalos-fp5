@@ -60,6 +60,12 @@ Review checkout: `FP5_FEED_O=<live official-20261114> FP5_FEED_LOGD=<scratch> ba
 This uses this checkout's script, lib, build-sysexts.sh and carry, and the live uki/, sysext/src+out, baseline and waydroid.
 The lab identifiers for the secret audit live in the untracked `auto/lab-patterns.local` (name<TAB>regex).
 
+sc7280 stop: after the fp5-feed `SHA256SUMS` is fetched, and before any download,
+build, carried-fixes hook, or publish, the script exits `CHECK_FAILED` if the
+index lists a `BengalOS_<version>.usr.raw.xz`. That name is the sc7280 lineage.
+New versions are staged with `feed/sc7280/stage-release.sh` (`--dry-run` is the
+default). This script keeps publishing only the old sdm845 lineage.
+
 Carried-fixes guard: after waydroid-fix is built, and before assets are staged, every run
 including `--dry-run` executes `scripts/check-carried-fixes-sysexts` on `$T/sysext/out/$V`
 with `--profile feed`, `--version`, and `--kernel-uname` (the UKI uname). Profile `feed`
