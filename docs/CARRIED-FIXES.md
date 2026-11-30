@@ -126,6 +126,25 @@ does not call `run0`, does not refresh sysexts, and does not write gsettings.
 `fp5-health.timer` and `fp5-health.service` only, restores the backed-up
 files or removes the new ones, and reloads the user daemon.
 
+Installed on the lab phone 30 Nov 2026 at 20:00:05 Europe/Oslo (Kristian
+t1193u). User-only install; no `run0`. Backup
+`~/.local/state/fp5-health/backup-20261130T200005/`. First timer run at
+20:00:08 (user manager already past `OnStartupSec`) wrote `status.json`
+with `ok: true`, 49 required passed, 0 missing, 3 skipped, `notified: false`.
+Rollback: `sh ~/.local/state/fp5-health/backup-20261130T200005/rollback.sh`.
+
+A scheduled routine can read the status over desk SSH (Host alias `fp5`,
+user `fp5`, no address in the prompt, BatchMode, no secrets on the phone):
+
+```sh
+ssh -o BatchMode=yes fp5 'cat ~/.local/state/fp5-health/status.json'
+```
+
+If SSH fails, tell Kristian the health file could not be read (do not print
+the address). If `ok` is true or the file is missing, do not notify again.
+If `ok` is false, report the `failures` summaries in short Norwegian. Do
+not push `status.json` into this repo from the phone.
+
 The 0.26.1124.3 build scripts are not on this branch. When they are wired, the
 required line (default profile `daily`) is:
 
@@ -176,6 +195,16 @@ is for `7.2.8-sc7280-volte20261107+` and is not merged. That is expected, and a
 Every other required item was present on that snapshot. `mm-qmapmux-1110` is
 present because the 1124.3 raw still ships `mm-9317cbc4.patch`. The spare string
 is the separate gate.
+
+## Phone on 30 Nov 2026
+
+Lab phone, BengalOS 0.26.1127.2, kernel `7.2.8-sc7280-fp5+`. After the
+user-only `fp5-health` install, `check-carried-fixes --online` and the first
+health run at 20:00:08 Europe/Oslo both reported: required=52, passed=49,
+missing=0, skipped=3 (`fp5-volte-modules` is not applicable on this kernel;
+`fp5-pstore-ramoops-image` and `fp5-uki-initrd-modules` skip without `--uki`).
+`mm-keep-ims-bearer` is present. `fp5-health` is present (timer enabled).
+`status.json` had `ok: true` and `notified: false`.
 
 ## Lessons
 
@@ -1110,14 +1139,15 @@ are absent.
 
 - **Name:** FP5 health check
 - **Why:** A user timer runs a read-only check after login and daily, and notifies once when a carried fix is missing or a guard has disabled itself. The 28 Nov PipeWire bump disabled the spa overlay for two days with no signal.
-- **Branch / commit:** `feat/carried-fixes-guard` (this branch). Not installed on the phone yet.
+- **Branch / commit:** `feat/carried-fixes-guard` `db950c0`, merged to `main` `b881b83`.
 - **Where:** `${HOME}/.local/bin/fp5-health`, `${HOME}/.config/systemd/user/fp5-health.service`, `${HOME}/.config/systemd/user/fp5-health.timer`. State is `${HOME}/.local/state/fp5-health/status.json`.
 - **Upstreamable:** no. Local phone health timer.
 - **Scope:** on-device (checked by --online, and by --all-scopes). sysext-dir and profile feed skip it.
 - **Required:** yes
-- **Phone 2026-11-26:** missing (still not installed)
+- **Phone 2026-11-26:** missing
+- **Phone 2026-11-30:** present (installed 20:00:05 Europe/Oslo; first check 20:00:08 ok)
 - **Check:** (1) `~/.local/bin/fp5-health` exists and is executable. (2) User timer `fp5-health.timer` is enabled. (3) The timer file contains `OnStartupSec=3min`.
-- **Note:** Install and rollback are user-only: `packaging/fp5-health/install.sh` and `rollback.sh`. See "On-phone health check" above.
+- **Note:** Install and rollback are user-only: `packaging/fp5-health/install.sh` and `rollback.sh`. Backup on the lab phone: `~/.local/state/fp5-health/backup-20261130T200005/`. See "On-phone health check" above.
 
 ### `fp5-pstore-ramoops-image`
 
