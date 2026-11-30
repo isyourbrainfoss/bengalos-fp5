@@ -972,6 +972,50 @@ items:
     status_on_phone_20261126: missing
     note: "v1 and v2 of the bridge are superseded. The v4 libspa plugin was not installed."
 
+
+  - id: hfp-transport-retry
+    name: "HFP transport retry and cvsd fallback"
+    why: "engage() treated a Tesla default sink/source name as success while bluez nodes went to error after a Bluetooth audio transport failure (calls 30 Nov 14:23-14:45)."
+    branch: "fix/hfp-transport-retry"
+    commit: "2d0eafbd"
+    where: "${HOME}/.local/share/fp5-hfp-staging-speaker-floor/fp5_hfp_audio.py; existing speaker-floor drop-in still runs the staged bridge"
+    upstreamable: no
+    upstreamable_reason: "Local Tesla/imsd HFP bridge behaviour."
+    scope: on-device
+    required: true
+    status_on_phone_20261130: present
+    note: "Installed 30 Nov 2026 16:37 on lab FP5. Do not change oot hashes; this item gates the staged module only."
+    checks:
+      - kind: text
+        path: "${HOME}/.local/share/fp5-hfp-staging-speaker-floor/fp5_hfp_audio.py"
+        contains:
+          - "headset-head-unit-cvsd"
+          - "TRANSPORT_WAIT_MS"
+        last_known_sha256_prefix: "3ffab64d"
+
+  - id: earpiece-route-ramp
+    name: "Earpiece amp lowered while hostless voice FE opens"
+    why: "On the 30 Nov 14:49 handset call, dummystreamhack opened hw:F5,7 into an unmuted earpiece. VoiceMMode1 is hostless ALSA, so the PipeWire sink mute would miss the burst."
+    branch: "fix/earpiece-route-ramp"
+    commit: "32d99c87"
+    where: "${HOME}/.local/share/fp5-earpiece-ramp/fp5-earpiece-ramp and ${HOME}/.config/systemd/user/dummystreamhack@.service.d/fp5-earpiece-ramp.conf"
+    upstreamable: no
+    upstreamable_reason: "Local dummystreamhack user-unit wrapper."
+    scope: on-device
+    required: true
+    status_on_phone_20261130: present
+    note: "Installed 30 Nov 2026 16:59 on lab FP5. User-level drop-in only; oot dummystreamhack and UCM were not changed."
+    checks:
+      - kind: text
+        path: "${HOME}/.config/systemd/user/dummystreamhack@.service.d/fp5-earpiece-ramp.conf"
+        contains:
+          - "fp5-earpiece-ramp pre"
+        last_known_sha256_prefix: "d4eed8b9"
+      - kind: exists
+        path: "${HOME}/.local/share/fp5-earpiece-ramp/fp5-earpiece-ramp"
+        executable: true
+        last_known_sha256_prefix: "189368c2"
+
   - id: ringback
     name: "Local ringback tone"
     why: "imsd early-media / 425 Hz ringback was installed and rolled back the same day because IMS never registered."

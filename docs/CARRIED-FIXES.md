@@ -72,14 +72,14 @@ phosh, and gnome-calls are printed as `SKIP` on that profile. Forgetting
 
 ## Counts
 
-71 items, 45 required.
+73 items, 47 required.
 
 | Scope | Items | Required |
 |---|---:|---:|
 | sysext | 10 | 9 |
 | image | 2 | 1 |
 | version-conditional | 1 | 1 |
-| on-device | 58 | 34 |
+| on-device | 60 | 36 |
 
 ## Phone on 26 Nov 2026
 
