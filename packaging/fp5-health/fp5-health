@@ -1,0 +1,452 @@
+#!/usr/bin/env python3
+"""Read-only FP5 health check for the lab phone user account.
+
+Runs scripts/check-carried-fixes --online (the copy installed under
+~/.local/share/fp5-health/, or the repo copy when this file is still in
+packaging/fp5-health/) and adds three disabled/mismatch probes:
+
+  spa-guard       patched libspa-bluez5 turned off (hash or missing env)
+  obexd-selector  cover-art obexd fell back to the stock binary
+  extension-version  a merged fp5-* or waydroid extension VERSION_ID disagrees
+
+Writes only under ~/.local/state/fp5-health/ (override FP5_HEALTH_STATE_DIR):
+  status.json       atomic replace, every run
+  last-failure.txt  "ok" on success; the failure list on failure
+  last-notified     signature of sorted "id kind" lines; removed on success
+  lock              flock for this process
+
+On failure, one notification. The same signature does not notify again.
+Success clears the signature so a later recurrence notifies once.
+
+Never starts, stops, or restarts a service. Never calls run0, sysext,
+gsettings, strings, or journalctl. The carried-fixes checker it invokes is
+itself read-only.
+
+Test hooks (do not set these on the phone):
+  FP5_HEALTH_NOTIFY_CMD   sh -c script; "$1" is the notification text
+  FP5_HEALTH_ROOT         prefix for /usr, /var, /etc reads
+  FP5_HEALTH_MANIFEST     manifest passed to the checker
+  FP5_HEALTH_SHARE        directory with check_carried_fixes.py and manifest.yaml
+  FP5_HEALTH_PROC         proc root for the obexd cmdline probe (default /proc)
+  FP5_HEALTH_STATE_DIR    state directory
+"""
+
+import fcntl
+import hashlib
+import json
+import os
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+SPA_SUMMARY = "spa-guard disabled patched libspa-bluez5"
+OBEX_SUMMARY = "obexd selector fell back to stock obexd"
+STOCK_OBEXD = "/usr/libexec/bluetooth/obexd"
+
+
+def under(root, abs_path):
+    root = Path(root)
+    if root == Path("/"):
+        return Path(abs_path)
+    return root / str(abs_path).lstrip("/")
+
+
+def read_text(path):
+    try:
+        return path.read_text(encoding="utf-8", errors="replace"), None
+    except PermissionError:
+        return None, "unreadable"
+    except OSError:
+        return None, "missing"
+
+
+def version_id(path):
+    text, err = read_text(path)
+    if err or text is None:
+        return None
+    for line in text.splitlines():
+        if line.startswith("VERSION_ID="):
+            return line.split("=", 1)[1].strip().strip('"').strip("'")
+    return None
+
+
+def running_version(root):
+    return version_id(under(root, "/usr/lib/os-release")) or version_id(under(root, "/etc/os-release"))
+
+
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def kernel_release():
+    try:
+        proc = subprocess.run(["uname", "-r"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    except OSError:
+        return ""
+    if proc.returncode != 0:
+        return ""
+    return (proc.stdout or "").strip()
+
+
+def sanitize(text):
+    home = str(Path.home())
+    if home and home != "/":
+        text = text.replace(home, "~")
+    text = " ".join(text.split())
+    if len(text) > 180:
+        text = text[:177] + "..."
+    return text
+
+
+def locate_checker():
+    override = os.environ.get("FP5_HEALTH_MANIFEST")
+    shares = []
+    if os.environ.get("FP5_HEALTH_SHARE"):
+        shares.append(Path(os.environ["FP5_HEALTH_SHARE"]))
+    shares.append(Path.home() / ".local/share/fp5-health")
+    here = Path(__file__).resolve().parent
+    repo = here.parent.parent / "feed/carried-fixes"
+    if (repo / "check_carried_fixes.py").is_file():
+        shares.append(repo)
+    for share in shares:
+        checker = share / "check_carried_fixes.py"
+        if checker.is_file():
+            manifest = Path(override) if override else share / "manifest.yaml"
+            return checker, manifest
+    return None, None
+
+
+def run_checker(checker, manifest, root):
+    cmd = [sys.executable, str(checker), "--online", "--json", "--manifest", str(manifest)]
+    if Path(root) != Path("/"):
+        cmd.extend(["--root", str(root)])
+    try:
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    except OSError as exc:
+        return 2, None, str(exc)
+    data = None
+    if (proc.stdout or "").strip():
+        try:
+            data = json.loads(proc.stdout)
+        except json.JSONDecodeError:
+            data = None
+    return proc.returncode, data, proc.stderr or ""
+
+
+def checker_failures(code, data):
+    failures = []
+    passed = missing = skipped = 0
+    if not isinstance(data, dict):
+        failures.append({
+            "id": "carried-fixes",
+            "kind": "unreadable",
+            "summary": "carried-fixes checker did not return JSON",
+        })
+        return failures, passed, missing, skipped
+    summary = data.get("summary") or {}
+    passed = int(summary.get("passed") or 0)
+    missing = int(summary.get("missing") or 0)
+    skipped = int(summary.get("skipped") or 0)
+    for row in data.get("results") or []:
+        state = row.get("state")
+        if state not in ("missing", "unreadable"):
+            continue
+        failures.append({
+            "id": str(row.get("id") or "carried-fixes"),
+            "kind": state,
+            "summary": sanitize(str(row.get("message") or row.get("id") or state)),
+        })
+    if code not in (0, 1) and not failures:
+        failures.append({
+            "id": "carried-fixes",
+            "kind": "unreadable",
+            "summary": "carried-fixes checker failed",
+        })
+    return failures, passed, missing, skipped
+
+
+def check_spa(root, xdg_runtime):
+    """Disabled when stock.sha256 != the live plugin, or the overlay .so exists and the env file is missing or empty."""
+    oot = under(root, "/var/lib/fp5-oot/spa-hfp")
+    overlay = oot / "spa-0.2/bluez5/libspa-bluez5.so"
+    stock = oot / "stock.sha256"
+    overlay_present = overlay.is_file()
+    if not overlay_present and not stock.is_file():
+        return None
+    env_ok = False
+    if xdg_runtime:
+        env = Path(xdg_runtime) / "fp5-hfp-spa.env"
+        text, err = read_text(env)
+        if text and "SPA_PLUGIN_DIR=" in text and text.strip():
+            env_ok = True
+    hash_mismatch = False
+    hash_unreadable = False
+    if stock.is_file():
+        text, err = read_text(stock)
+        want = (text or "").split()[0].strip() if text else ""
+        if err == "unreadable" or not want:
+            hash_unreadable = True
+        sysdir = ""
+        sys_text, _sys_err = read_text(oot / "sysdir")
+        if sys_text:
+            sysdir = sys_text.strip()
+        candidates = []
+        if sysdir:
+            candidates.append(under(root, sysdir.rstrip("/") + "/bluez5/libspa-bluez5.so"))
+        candidates.append(under(root, "/usr/lib/aarch64-linux-gnu/spa-0.2/bluez5/libspa-bluez5.so"))
+        candidates.append(under(root, "/usr/lib/spa-0.2/bluez5/libspa-bluez5.so"))
+        live = next((path for path in candidates if path.is_file()), None)
+        if want and live is not None:
+            try:
+                have = file_sha256(live)
+            except OSError:
+                have = ""
+                hash_unreadable = True
+            if have and have != want:
+                hash_mismatch = True
+        elif want:
+            hash_unreadable = True
+    if hash_mismatch or (overlay_present and not env_ok):
+        return {"id": "spa-guard", "kind": "disabled", "summary": SPA_SUMMARY}
+    if hash_unreadable and not env_ok:
+        return {"id": "spa-guard", "kind": "unreadable", "summary": "spa-guard could not compare libspa-bluez5"}
+    return None
+
+
+def stock_obexd_running(proc_root):
+    proc = Path(proc_root)
+    if not proc.is_dir():
+        return False
+    try:
+        entries = list(proc.iterdir())
+    except OSError:
+        return False
+    for ent in entries:
+        if not ent.name.isdigit():
+            continue
+        try:
+            raw = (ent / "cmdline").read_bytes()
+        except OSError:
+            continue
+        args = [part.decode("utf-8", "replace") for part in raw.split(b"\0") if part]
+        if not args:
+            continue
+        head = args[0]
+        if head == STOCK_OBEXD or head.endswith("/" + STOCK_OBEXD.lstrip("/")):
+            return True
+    return False
+
+
+def check_obexd(root, proc_root):
+    selector = under(root, "/var/lib/fp5-oot/coverart/obexd")
+    if not selector.is_file():
+        return None
+    vid = running_version(root)
+    if not vid:
+        return {"id": "obexd-selector", "kind": "unreadable", "summary": "obexd selector fallback: VERSION_ID unreadable"}
+    binary = under(root, f"/var/lib/fp5-oot/coverart/obexd-{vid}")
+    missing = not (binary.is_file() and os.access(binary, os.X_OK))
+    if missing or stock_obexd_running(proc_root):
+        return {"id": "obexd-selector", "kind": "disabled", "summary": OBEX_SUMMARY}
+    return None
+
+
+def check_versions(root):
+    failures = []
+    usr = version_id(under(root, "/usr/lib/os-release"))
+    etc = version_id(under(root, "/etc/os-release"))
+    stub = version_id(under(root, "/run/systemd/stub/os-release"))
+    base = usr or etc
+    if usr and etc and usr != etc:
+        failures.append({
+            "id": "os-release",
+            "kind": "mismatch",
+            "summary": "etc os-release VERSION_ID does not match usr/lib/os-release",
+        })
+    if base and stub and stub != base:
+        failures.append({
+            "id": "uki-os-release",
+            "kind": "mismatch",
+            "summary": "UKI stub os-release VERSION_ID does not match the running image",
+        })
+    ext = under(root, "/usr/lib/extension-release.d")
+    if not ext.exists():
+        return failures
+    try:
+        names = sorted(path.name for path in ext.iterdir())
+    except OSError:
+        failures.append({
+            "id": "extension-version",
+            "kind": "unreadable",
+            "summary": "extension-release.d is not readable",
+        })
+        return failures
+    mixed = False
+    for name in names:
+        if not name.startswith("extension-release."):
+            continue
+        stem = name[len("extension-release."):].split("_", 1)[0]
+        if not (stem.startswith("fp5-") or "waydroid" in stem):
+            continue
+        vid = version_id(ext / name)
+        if vid and base and vid != base:
+            mixed = True
+        elif vid and not base:
+            mixed = True
+    if mixed:
+        failures.append({
+            "id": "extension-version",
+            "kind": "mismatch",
+            "summary": "merged fp5 or waydroid extension VERSION_ID does not match os-release",
+        })
+    return failures
+
+
+def notify_text(failures):
+    if len(failures) != 1:
+        return f"FP5 fixes failed ({len(failures)}). Grok Bot notified."
+    one = failures[0]
+    if one["id"] == "spa-guard" and one["kind"] == "disabled":
+        return "FP5 fix disabled: car calling (PipeWire patch). Grok Bot notified."
+    if one["id"] == "obexd-selector" and one["kind"] == "disabled":
+        return "FP5 fix disabled: car cover art (obexd fallback). Grok Bot notified."
+    short = one["id"].replace("-", " ")
+    return f"FP5 fix missing: {short}. Grok Bot notified."
+
+
+def send_notification(text):
+    hook = os.environ.get("FP5_HEALTH_NOTIFY_CMD")
+    if hook:
+        proc = subprocess.run(["sh", "-c", hook, "fp5-health", text], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        return proc.returncode == 0
+    proc = subprocess.run(
+        [
+            "gdbus", "call", "--session",
+            "--dest", "org.freedesktop.Notifications",
+            "--object-path", "/org/freedesktop/Notifications",
+            "--method", "org.freedesktop.Notifications.Notify",
+            "fp5-health", "0", "", text, "", "[]", "@a{sv} {}", "8000",
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    return proc.returncode == 0
+
+
+def signature(failures):
+    lines = sorted(f"{item['id']} {item['kind']}" for item in failures)
+    if not lines:
+        return ""
+    return "\n".join(lines) + "\n"
+
+
+def atomic_write(path, text):
+    tmp = path.parent / f".{path.name}.{os.getpid()}.tmp"
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def write_status(state, payload):
+    atomic_write(state / "status.json", json.dumps(payload, indent=2) + "\n")
+
+
+def write_last_failure(state, ok, ts, failures):
+    if ok:
+        body = "ok\n"
+    else:
+        lines = [ts] + [f"{item['id']} {item['kind']} {item['summary']}" for item in failures]
+        body = "\n".join(lines) + "\n"
+    atomic_write(state / "last-failure.txt", body)
+
+
+def run(state):
+    root = os.environ.get("FP5_HEALTH_ROOT") or "/"
+    xdg = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    proc_root = os.environ.get("FP5_HEALTH_PROC") or "/proc"
+    checker, manifest = locate_checker()
+    failures = []
+    passed = missing = skipped = 0
+    if checker is None or manifest is None or not manifest.is_file():
+        code = 2
+        failures.append({
+            "id": "carried-fixes",
+            "kind": "unreadable",
+            "summary": "carried-fixes checker or manifest is not installed",
+        })
+    else:
+        code, data, _err = run_checker(checker, manifest, root)
+        found, passed, missing, skipped = checker_failures(code, data)
+        failures.extend(found)
+    for probe in (check_spa(root, xdg), check_obexd(root, proc_root)):
+        if probe:
+            failures.append(probe)
+    failures.extend(check_versions(root))
+    failures.sort(key=lambda item: (item["id"], item["kind"]))
+    ok = not failures and code == 0
+    ts = datetime.now(ZoneInfo("Europe/Oslo")).isoformat(timespec="seconds")
+    sig_path = state / "last-notified"
+    notified = False
+    if ok:
+        if sig_path.exists():
+            sig_path.unlink()
+    else:
+        sig = signature(failures)
+        previous = ""
+        if sig_path.is_file():
+            try:
+                previous = sig_path.read_text(encoding="utf-8")
+            except OSError:
+                previous = ""
+        if sig and sig != previous and send_notification(notify_text(failures)):
+            atomic_write(sig_path, sig)
+            notified = True
+    payload = {
+        "ok": ok,
+        "ts": ts,
+        "version_id": running_version(root),
+        "kernel": kernel_release(),
+        "required_passed": passed,
+        "required_missing": missing,
+        "required_skipped": skipped,
+        "failures": failures,
+        "notified": notified,
+        "check_exit": int(code),
+    }
+    write_status(state, payload)
+    write_last_failure(state, ok, ts, failures)
+    if ok:
+        print("fp5-health: ok")
+        return 0
+    print(f"fp5-health: failed {len(failures)}" + (" notified" if notified else ""))
+    return 1
+
+
+def main(argv):
+    sys.dont_write_bytecode = True
+    if argv and argv[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0
+    if argv:
+        print("fp5-health takes no arguments", file=sys.stderr)
+        return 2
+    state = Path(os.environ.get("FP5_HEALTH_STATE_DIR") or (Path.home() / ".local/state/fp5-health"))
+    state.mkdir(parents=True, mode=0o700, exist_ok=True)
+    lock_path = state / "lock"
+    lock = lock_path.open("a")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return run(state)
+    finally:
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        lock.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

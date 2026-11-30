@@ -1368,6 +1368,31 @@ items:
         name: fp5-bt-resume-recovery-watch.service
         state: enabled
 
+  - id: fp5-health
+    name: "FP5 health check"
+    why: "A user timer runs a read-only check after login and daily, and notifies once when a carried fix is missing or a guard has disabled itself. The 28 Nov PipeWire bump disabled the spa overlay for two days with no signal."
+    branch: "feat/carried-fixes-guard"
+    commit: ""
+    where: "${HOME}/.local/bin/fp5-health and ${HOME}/.config/systemd/user/fp5-health.timer"
+    upstreamable: no
+    upstreamable_reason: "Local phone health timer. Not an upstream behaviour."
+    scope: on-device
+    required: true
+    status_on_phone_20261126: missing
+    note: "Not installed yet. Phone status stays missing until the user install. --online without the unit fails this item. sysext-dir and profile feed skip on-device items, including this one."
+    checks:
+      - kind: exists
+        path: "${HOME}/.local/bin/fp5-health"
+        executable: true
+      - kind: unit
+        name: fp5-health.timer
+        user: true
+        state: enabled
+      - kind: text
+        path: "${HOME}/.config/systemd/user/fp5-health.timer"
+        contains:
+          - "OnStartupSec=3min"
+
   - id: fp5-pstore-ramoops
     name: "Pstore ramoops and PM sleep debug in the FP5 kernel"
     why: "1124.3 lost crash logs. Official sc7280 config has PSTORE=y but PSTORE_RAM, PSTORE_CONSOLE, PSTORE_PMSG and PM_DEBUG off, and the ramoops DT node was not carried. A cmdline-only pstore.backend=ramoops cannot create the backend. Any new FP5 kernel cut from linux-sc7280 plus the functional fragment must also carry this."

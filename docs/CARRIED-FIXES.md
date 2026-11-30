@@ -76,6 +76,56 @@ scripts/check-carried-fixes --sysext-dir DIR --version VERSION \
 The second command is what `stage-release.sh` runs (and again with
 `--tree USR_TREE --only fp5-pstore-ramoops-image` when `--usr-tree` is set).
 
+## On-phone health check
+
+`packaging/fp5-health/` is a user-level tool. It is not installed by this
+repo. Nothing here talks to the phone.
+
+```sh
+packaging/fp5-health/install.sh
+~/.local/bin/fp5-health
+packaging/fp5-health/rollback.sh
+```
+
+`install.sh` copies `fp5-health`, the checker, and the manifest into
+`~/.local`, copies the previous files to
+`~/.local/state/fp5-health/backup-<timestamp>/`, runs
+`systemctl --user daemon-reload`, and `enable --now fp5-health.timer`.
+It does not start `fp5-health.service` by name. If the user manager has
+already been up for 3 minutes, systemd treats `OnStartupSec=3min` as
+elapsed, so enabling the timer can run one check during install and that
+check can notify. `systemctl --user enable fp5-health.timer` without
+`--now` waits until the next login.
+
+The timer is `OnStartupSec=3min` and `OnCalendar=daily`, `Persistent=true`,
+`WantedBy=timers.target`. The service is `Type=oneshot` and is ordered
+`After=default.target graphical-session.target`. The graphical session does
+not depend on it.
+
+Each run writes `~/.local/state/fp5-health/status.json` by a temp file and
+rename. Fields: `ok`, `ts` (ISO 8601, Europe/Oslo), `version_id`, `kernel`
+(`uname -r` only), `required_passed`, `required_missing`, `required_skipped`,
+`failures` (`id`, `kind`, `summary`; kind is `missing`, `unreadable`,
+`disabled`, or `mismatch`), `notified`, `check_exit`. `required_missing`
+matches the checker SUMMARY, which counts missing and unreadable together.
+The extra disabled and mismatch probes are only in `failures`.
+
+`last-failure.txt` is rewritten every run: the line `ok` on success, or the
+failure list. A notification is sent only on failure, through
+`org.freedesktop.Notifications.Notify` (or `FP5_HEALTH_NOTIFY_CMD` in tests,
+which receives the text as `$1`). One failure uses a short English sentence
+(car calling, car cover art, or `FP5 fix missing: <id>`). Several failures
+use `FP5 fixes failed (N)`. The signature in `last-notified` is the sorted
+`id kind` lines. The same signature does not notify again. Success deletes
+that file, so the next time the same failure returns it notifies once.
+
+The script is read-only apart from that state directory and its lock. It
+does not call `run0`, does not refresh sysexts, and does not write gsettings.
+
+`rollback.sh` (and the copy in the backup directory) disables and stops
+`fp5-health.timer` and `fp5-health.service` only, restores the backed-up
+files or removes the new ones, and reloads the user daemon.
+
 The 0.26.1124.3 build scripts are not on this branch. When they are wired, the
 required line (default profile `daily`) is:
 
@@ -100,14 +150,14 @@ phosh, and gnome-calls are printed as `SKIP` on that profile. Forgetting
 
 ## Counts
 
-77 items, 51 required.
+78 items, 52 required.
 
 | Scope | Items | Required |
 |---|---:|---:|
 | sysext | 10 | 9 |
 | image | 4 | 3 |
 | version-conditional | 1 | 1 |
-| on-device | 62 | 38 |
+| on-device | 63 | 39 |
 
 ## Phone on 26 Nov 2026
 
@@ -1055,6 +1105,19 @@ are absent.
 - **Required:** no, until the pstore UKI (or a later kernel with the same carry) is installed. It is still a must-carry for every new kernel build.
 - **Phone 2026-11-26:** missing (and still missing on 27 Nov 2026)
 - **Check:** The config fragment contains PSTORE_RAM/CONSOLE/PMSG and PM_SLEEP_DEBUG; the DT patch contains ramoops@a9000000 / 2 MiB.
+
+### `fp5-health`
+
+- **Name:** FP5 health check
+- **Why:** A user timer runs a read-only check after login and daily, and notifies once when a carried fix is missing or a guard has disabled itself. The 28 Nov PipeWire bump disabled the spa overlay for two days with no signal.
+- **Branch / commit:** `feat/carried-fixes-guard` (this branch). Not installed on the phone yet.
+- **Where:** `${HOME}/.local/bin/fp5-health`, `${HOME}/.config/systemd/user/fp5-health.service`, `${HOME}/.config/systemd/user/fp5-health.timer`. State is `${HOME}/.local/state/fp5-health/status.json`.
+- **Upstreamable:** no. Local phone health timer.
+- **Scope:** on-device (checked by --online, and by --all-scopes). sysext-dir and profile feed skip it.
+- **Required:** yes
+- **Phone 2026-11-26:** missing (still not installed)
+- **Check:** (1) `~/.local/bin/fp5-health` exists and is executable. (2) User timer `fp5-health.timer` is enabled. (3) The timer file contains `OnStartupSec=3min`.
+- **Note:** Install and rollback are user-only: `packaging/fp5-health/install.sh` and `rollback.sh`. See "On-phone health check" above.
 
 ### `fp5-pstore-ramoops-image`
 

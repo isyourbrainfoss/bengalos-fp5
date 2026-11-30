@@ -1,0 +1,10 @@
+[Unit]
+Description=FP5 health check after login and daily
+
+[Timer]
+OnStartupSec=3min
+OnCalendar=daily
+Persistent=true
+
+[Install]
+WantedBy=timers.target
