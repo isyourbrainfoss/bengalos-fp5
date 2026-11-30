@@ -1,0 +1,6 @@
+# Official Debian libspa-0.2-bluetooth 1.6.11-2 arm64 (matches lab FP5 system plugin)
+fb77317b6a8e4d54185ee597c3e7c823fb48d8bddba3d3c1d413f017c3a62690  official-debian-1.6.11-2/libspa-bluez5.so
+# Patched 0001+0002, stripped, built 2026-11-30 on debian:forky amd64 -> arm64
+11cc77b8d756e47c28f856229ff5c60c6defe3f5e553caf9d1838bac162ed73d  libspa-bluez5.so.patched
+# Same plugin, unstripped
+86e0c1d4a616de5c58e1dec9f49ffeaa4f105883f79d352892605d779eb30554  libspa-bluez5.so.patched.unstripped

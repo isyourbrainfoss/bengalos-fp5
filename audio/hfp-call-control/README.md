@@ -244,3 +244,7 @@ calls-daemon; never during a call, at most once per 10 min, `FP5_GHOST_CALL_FIX=
 Limitation: if gnome-calls has already unexported it and only Phosh holds the ghost, the bridge
 cannot see it; then the manual fix stays `systemctl --user restart calls-daemon`.
 Tests: 6 new unit tests (54 total) + harness pass.
+
+## PipeWire 1.6.11-2 rebuild
+
+Patched `libspa-bluez5.so` for 1.6.11-2: see `pipewire/1.6.11/` and `build/build-1611.sh`. `build/SHA256SUMS-1.6.11-2` lists the official stock and patched hashes. The 1.6.9 files in `pipewire/` and `build/SHA256SUMS` stay as the previous build.

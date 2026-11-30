@@ -1,0 +1,199 @@
+From: FP5 lab rebuild for PipeWire 1.6.11-2
+Subject: [PATCH] bluez5: native backend: make the ModemManager service configurable
+
+Same change as the 1.6.9 0001 patch, regenerated against PipeWire 1.6.11
+so it applies cleanly. 1.6.11 added a NULL check after strdup of
+allowed_modem_device; the service_str validation is inserted after that
+block.
+
+Allows bluez5.hfphsp-backend-native-modem-service to point spa at a
+ModemManager-compatible service (fp5-hfp-modem-bridge) instead of only
+org.freedesktop.ModemManager1.
+diff --git a/doc/dox/config/pipewire-props.7.md b/doc/dox/config/pipewire-props.7.md
+--- a/doc/dox/config/pipewire-props.7.md
++++ b/doc/dox/config/pipewire-props.7.md
+@@ -1139,6 +1139,13 @@
+ HFP/HSP backend (default: native). Available values: any, none, hsphfpd, ofono, native
+ 
+ @PAR@ monitor-prop  bluez5.hfphsp-backend-native-modem   # string
++ModemManager modem used by the native HFP Audio Gateway, matched against the modem's
++`Device` property. "none" (default) disables call control, "any" uses the first modem.
++
++@PAR@ monitor-prop  bluez5.hfphsp-backend-native-modem-service   # string
++D-Bus name of the ModemManager-compatible service the native HFP Audio Gateway talks to
++(default: org.freedesktop.ModemManager1). Lets a telephony stack that is not driven by
++ModemManager expose the same Modem, Modem3gpp, Voice and Call interfaces under its own name.
+ 
+ @PAR@ monitor-prop  bluez5.hfphsp-backend-native-pts   # boolean
+ Enable specific workarounds for Bluetooth qualification.
+diff --git a/spa/plugins/bluez5/modemmanager.c b/spa/plugins/bluez5/modemmanager.c
+--- a/spa/plugins/bluez5/modemmanager.c
++++ b/spa/plugins/bluez5/modemmanager.c
+@@ -27,6 +27,11 @@
+ 	DBusConnection *conn;
+ 
+ 	char *allowed_modem_device;
++	/* D-Bus name of the ModemManager-compatible service to follow. Defaults to
++	 * MM_DBUS_SERVICE; bluez5.hfphsp-backend-native-modem-service overrides it
++	 * so a phone can point the HFP AG at a telephony stack that is not driven
++	 * by ModemManager (e.g. a userspace IMS stack behind a small facade). */
++	char *service;
+ 	bool filters_added;
+ 	DBusPendingCall *pending;
+ 	DBusPendingCall *voice_pending;
+@@ -439,7 +444,7 @@
+ 
+ static bool mm_get_managed_objects(struct impl *this)
+ {
+-	spa_autoptr(DBusMessage) m = dbus_message_new_method_call(MM_DBUS_SERVICE,
++	spa_autoptr(DBusMessage) m = dbus_message_new_method_call(this->service,
+ 								"/org/freedesktop/ModemManager1",
+ 								DBUS_INTERFACE_OBJECTMANAGER,
+ 								"GetManagedObjects");
+@@ -525,7 +530,7 @@
+ 			goto finish;
+ 		}
+ 
+-		if (spa_streq(name, MM_DBUS_SERVICE)) {
++		if (spa_streq(name, this->service)) {
+ 			if (old_owner && *old_owner) {
+ 				spa_log_debug(this->log, "ModemManager daemon disappeared (%s)", old_owner);
+ 				mm_clean_voice(this);
+@@ -643,7 +648,7 @@
+ 		}
+ 		spa_list_append(&this->call_list, &call_object->link);
+ 
+-		m2 = dbus_message_new_method_call(MM_DBUS_SERVICE, path, DBUS_INTERFACE_PROPERTIES, "GetAll");
++		m2 = dbus_message_new_method_call(this->service, path, DBUS_INTERFACE_PROPERTIES, "GetAll");
+ 		if (m2 == NULL)
+ 			goto finish;
+ 		dbus_message_append_args(m2, DBUS_TYPE_STRING, &mm_call_interface, DBUS_TYPE_INVALID);
+@@ -740,28 +745,27 @@
+ 	}
+ 
+ 	spa_auto(DBusError) err = DBUS_ERROR_INIT;
++	char rule[512];
++	static const char * const signals[][2] = {
++		{ DBUS_INTERFACE_OBJECTMANAGER, DBUS_SIGNAL_INTERFACES_ADDED },
++		{ DBUS_INTERFACE_OBJECTMANAGER, DBUS_SIGNAL_INTERFACES_REMOVED },
++		{ DBUS_INTERFACE_PROPERTIES, DBUS_SIGNAL_PROPERTIES_CHANGED },
++		{ MM_DBUS_INTERFACE_MODEM_VOICE, MM_MODEM_VOICE_SIGNAL_CALLADDED },
++		{ MM_DBUS_INTERFACE_MODEM_VOICE, MM_MODEM_VOICE_SIGNAL_CALLDELETED },
++		{ MM_DBUS_INTERFACE_CALL, MM_CALL_SIGNAL_STATECHANGED },
++	};
+ 
+-	dbus_bus_add_match(this->conn,
++	spa_scnprintf(rule, sizeof(rule),
+ 			"type='signal',sender='org.freedesktop.DBus',"
+-			"interface='org.freedesktop.DBus',member='NameOwnerChanged'," "arg0='" MM_DBUS_SERVICE "'", &err);
+-	dbus_bus_add_match(this->conn,
+-			"type='signal',sender='" MM_DBUS_SERVICE "',"
+-			"interface='" DBUS_INTERFACE_OBJECTMANAGER "',member='" DBUS_SIGNAL_INTERFACES_ADDED "'", &err);
+-	dbus_bus_add_match(this->conn,
+-			"type='signal',sender='" MM_DBUS_SERVICE "',"
+-			"interface='" DBUS_INTERFACE_OBJECTMANAGER "',member='" DBUS_SIGNAL_INTERFACES_REMOVED "'", &err);
+-	dbus_bus_add_match(this->conn,
+-			"type='signal',sender='" MM_DBUS_SERVICE "',"
+-			"interface='" DBUS_INTERFACE_PROPERTIES "',member='" DBUS_SIGNAL_PROPERTIES_CHANGED "'", &err);
+-	dbus_bus_add_match(this->conn,
+-			"type='signal',sender='" MM_DBUS_SERVICE "',"
+-			"interface='" MM_DBUS_INTERFACE_MODEM_VOICE "',member='" MM_MODEM_VOICE_SIGNAL_CALLADDED "'", &err);
+-	dbus_bus_add_match(this->conn,
+-			"type='signal',sender='" MM_DBUS_SERVICE "',"
+-			"interface='" MM_DBUS_INTERFACE_MODEM_VOICE "',member='" MM_MODEM_VOICE_SIGNAL_CALLDELETED "'", &err);
+-	dbus_bus_add_match(this->conn,
+-			"type='signal',sender='" MM_DBUS_SERVICE "',"
+-			"interface='" MM_DBUS_INTERFACE_CALL "',member='" MM_CALL_SIGNAL_STATECHANGED "'", &err);
++			"interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='%s'",
++			this->service);
++	dbus_bus_add_match(this->conn, rule, &err);
++	for (size_t i = 0; i < SPA_N_ELEMENTS(signals); i++) {
++		spa_scnprintf(rule, sizeof(rule),
++				"type='signal',sender='%s',interface='%s',member='%s'",
++				this->service, signals[i][0], signals[i][1]);
++		dbus_bus_add_match(this->conn, rule, &err);
++	}
+ 
+ 	this->filters_added = true;
+ 
+@@ -873,7 +877,7 @@
+ 	data->call = call_object;
+ 	data->user_data = user_data;
+ 
+-	m = dbus_message_new_method_call(MM_DBUS_SERVICE, call_object->path, MM_DBUS_INTERFACE_CALL, MM_CALL_METHOD_ACCEPT);
++	m = dbus_message_new_method_call(this->service, call_object->path, MM_DBUS_INTERFACE_CALL, MM_CALL_METHOD_ACCEPT);
+ 	if (m == NULL) {
+ 		if (error)
+ 			*error = CMEE_AG_FAILURE;
+@@ -932,7 +936,7 @@
+ 	data->call = call_object;
+ 	data->user_data = user_data;
+ 
+-	m = dbus_message_new_method_call(MM_DBUS_SERVICE, call_object->path, MM_DBUS_INTERFACE_CALL, MM_CALL_METHOD_HANGUP);
++	m = dbus_message_new_method_call(this->service, call_object->path, MM_DBUS_INTERFACE_CALL, MM_CALL_METHOD_HANGUP);
+ 	if (m == NULL) {
+ 		if (error)
+ 			*error = CMEE_AG_FAILURE;
+@@ -1000,7 +1004,7 @@
+ 	data->this = this;
+ 	data->user_data = user_data;
+ 
+-	m = dbus_message_new_method_call(MM_DBUS_SERVICE, this->modem.path, MM_DBUS_INTERFACE_MODEM_VOICE, MM_MODEM_VOICE_METHOD_CREATECALL);
++	m = dbus_message_new_method_call(this->service, this->modem.path, MM_DBUS_INTERFACE_MODEM_VOICE, MM_MODEM_VOICE_METHOD_CREATECALL);
+ 	if (m == NULL) {
+ 		if (error)
+ 			*error = CMEE_AG_FAILURE;
+@@ -1064,7 +1068,7 @@
+ 	data->call = call_object;
+ 	data->user_data = user_data;
+ 
+-	m = dbus_message_new_method_call(MM_DBUS_SERVICE, call_object->path, MM_DBUS_INTERFACE_CALL, MM_CALL_METHOD_SENDDTMF);
++	m = dbus_message_new_method_call(this->service, call_object->path, MM_DBUS_INTERFACE_CALL, MM_CALL_METHOD_SENDDTMF);
+ 	if (m == NULL) {
+ 		if (error)
+ 			*error = CMEE_AG_FAILURE;
+@@ -1116,6 +1120,7 @@
+ 	const char *modem_device_str = NULL;
+ 	bool modem_device_found = false;
+ 	const char *pts_str = NULL;
++	const char *service_str = NULL;
+ 	bool pts = false;
+ 
+ 	spa_assert(log);
+@@ -1129,6 +1134,7 @@
+ 		if ((pts_str = spa_dict_lookup(info, "bluez5.hfphsp-backend-native-pts")) != NULL) {
+ 			pts = spa_atob(pts_str);
+ 		}
++		service_str = spa_dict_lookup(info, "bluez5.hfphsp-backend-native-modem-service");
+ 	}
+ 	if (!modem_device_found) {
+ 		spa_log_info(log, "No modem allowed, doesn't link to ModemManager");
+@@ -1148,6 +1154,20 @@
+ 		if (this->allowed_modem_device == NULL)
+ 			return NULL;
+ 	}
++	if (service_str == NULL || *service_str == '\0')
++		service_str = MM_DBUS_SERVICE;
++	if (!dbus_validate_bus_name(service_str, NULL)) {
++		spa_log_error(log, "Invalid bluez5.hfphsp-backend-native-modem-service: %s", service_str);
++		free(this->allowed_modem_device);
++		return NULL;
++	}
++	this->service = strdup(service_str);
++	if (this->service == NULL) {
++		free(this->allowed_modem_device);
++		return NULL;
++	}
++	if (!spa_streq(this->service, MM_DBUS_SERVICE))
++		spa_log_info(log, "Using ModemManager-compatible service %s", this->service);
+ 	spa_list_init(&this->call_list);
+ 	this->pts = pts;
+ 
+@@ -1177,6 +1197,7 @@
+ 
+ 	if (this->allowed_modem_device)
+ 		free(this->allowed_modem_device);
++	free(this->service);
+ 
+ 	free(this);
+ }
