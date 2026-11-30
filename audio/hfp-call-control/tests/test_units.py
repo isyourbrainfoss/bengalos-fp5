@@ -27,8 +27,12 @@ class FakePactl:
       on the phone mic all along.
     Indices: sinks speaker=1 car=2; sources mic=10 car loopback=11."""
     def __init__(self, profile="a2dp-sink", sink=SINK, source="alsa_input.mic", node_delay=0,
-                 sco_ever=True, muted=True, mic_vol=65536, a2dp_vol=65536, hfp_spk_vol=65536):
+                 sco_ever=True, muted=True, mic_vol=65536, a2dp_vol=65536, hfp_spk_vol=65536,
+                 headset_error_remaining=0, hfp_error_all=False):
         self.profile, self.default_sink, self.default_source = profile, sink, source
+        self.headset_error_remaining = headset_error_remaining
+        self.hfp_error_all = hfp_error_all
+        self.sco_state = "RUNNING" if profile.startswith("headset") else "SUSPENDED"
         self.mic_vol = mic_vol       # loopback (= car HFP input route) volume, pactl units
         # A2DP (handsfree-output) and HFP (handsfree-hf-output) volumes are
         # stored separately, as WirePlumber routes on the shared sink node.
@@ -59,9 +63,16 @@ class FakePactl:
         if self.profile.startswith("headset") and not self.sco_up and self.sco_ever:
             if self.wait <= 0:
                 self.sco_up = True
+                if self.hfp_error_all or ("cvsd" not in self.profile and self.headset_error_remaining > 0):
+                    self.sco_state = "ERROR"
+                    if not self.hfp_error_all and self.headset_error_remaining > 0:
+                        self.headset_error_remaining -= 1
+                else:
+                    self.sco_state = "RUNNING"
             self.wait -= 1
         if not self.profile.startswith("headset"):
             self.sco_up = False
+            self.sco_state = "SUSPENDED"
 
     def _sinks(self):
         spk = {"index": 1, "name": "alsa_output.speaker", "properties": {}, "mute": False}
@@ -73,9 +84,11 @@ class FakePactl:
                    "properties": {"device.name": CAR, "device.id": str(CAR_IDX),
                                   "api.bluez5.profile": "a2dp-sink", "api.bluez5.codec": "sbc"}}
         elif self.profile.startswith("headset"):
+            codec = "cvsd" if "cvsd" in self.profile else "msbc"
             car = {"index": 2, "name": SINK, "mute": self.muted.get(SINK, False),
+                   "state": self.sco_state,
                    "properties": {"device.name": CAR, "device.id": str(CAR_IDX),
-                                  "api.bluez5.profile": "headset-head-unit", "api.bluez5.codec": "msbc"}}
+                                  "api.bluez5.profile": self.profile, "api.bluez5.codec": codec}}
         else:
             car = {"index": 2, "name": SINK, "mute": self.muted.get(SINK, False),
                    "properties": {"device.name": CAR, "device.id": str(CAR_IDX),
@@ -93,7 +106,9 @@ class FakePactl:
             if not self.card_gone:
                 cards.append({"index": CAR_IDX, "name": CAR, "active_profile": self.profile,
                               "profiles": {"a2dp-sink": {"available": True},
-                                           "headset-head-unit": {"available": True}, "off": {}}})
+                                           "headset-head-unit": {"available": True},
+                                           "headset-head-unit-cvsd": {"available": True},
+                                           "off": {}}})
             return cards
         if what == "sinks":
             self._tick()
@@ -102,6 +117,7 @@ class FakePactl:
             s = [{"index": 10, "name": "alsa_input.mic", "properties": {}, "mute": False}]
             if not self.card_gone:
                 s.append({"index": 11, "name": LOOP, "mute": False,
+                          "state": self.sco_state if self.profile.startswith("headset") and self.sco_up else "SUSPENDED",
                           "volume": {"mono": {"value": self.mic_vol,
                                               "value_percent": "%d%%" % round(self.mic_vol * 100 / 65536)}},
                           "properties": {"device.id": str(CAR_IDX), "bluez5.loopback": "true",
@@ -175,9 +191,11 @@ class AudioRouterTest(unittest.TestCase):
         self.logs = []
         self.r = self.router(self.p)
 
-    def router(self, p, name="s.json", timers=False):
+    def router(self, p, name="s.json", timers=False, pause_fn=None, transport_fail_fn=None):
         return A.AudioRouter(pactl=p, log=self.logs.append, timers=timers,
-                             state_path=os.path.join(self.tmp.name, name))
+                             state_path=os.path.join(self.tmp.name, name),
+                             pause_fn=pause_fn if pause_fn is not None else (lambda log: None),
+                             transport_fail_fn=transport_fail_fn if transport_fail_fn is not None else (lambda *_: False))
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -256,7 +274,91 @@ class AudioRouterTest(unittest.TestCase):
         self.r.prepare(lambda: done.append(1))
         self.assertEqual(done, [1])
 
+    # ---- 30.11 14:23–14:45: HFP transport failure, false success on Tesla names ----
+    def test_error_nodes_are_not_success_even_if_defaults_match(self):
+        """Nodes exist and can be set as defaults, but state=ERROR must not log success."""
+        self.p.hfp_error_all = True
+        self.r.prepare(lambda: None)
+        self.assertFalse(self.r.ready)
+        self.assertFalse(any("car is default sink+source" in m for m in self.logs), self.logs)
+        self.assertTrue(any("not ready" in m or "transport" in m for m in self.logs), self.logs)
+
+    def test_transport_error_retries_hfp_then_falls_back_to_cvsd(self):
+        self.p.headset_error_remaining = 2
+        pauses = []
+        self.r = self.router(self.p, pause_fn=lambda log: pauses.append("pause"))
+        self.r.prepare(lambda: None)
+        self.assertEqual(self.p.profile, "headset-head-unit-cvsd")
+        self.assertTrue(self.r.ready)
+        self.assertTrue(any("car is default sink+source" in m and "cvsd" in m for m in self.logs), self.logs)
+        self.assertTrue(any("retrying headset-head-unit" in m for m in self.logs), self.logs)
+        self.assertTrue(any("falling back" in m for m in self.logs), self.logs)
+        profiles = [c[2] for c in self.p.acts("set-card-profile")]
+        self.assertEqual(profiles[0], "headset-head-unit")
+        self.assertIn("off", profiles)
+        self.assertEqual(profiles[-1], "headset-head-unit-cvsd")
+        self.assertEqual(pauses, ["pause"])
+
+    def test_pause_mpris_happens_before_profile_switch(self):
+        order = []
+        orig = self.p.set
+
+        def spy(*a):
+            if a[0] == "set-card-profile":
+                order.append(("profile", a[2]))
+            return orig(*a)
+        self.p.set = spy
+        self.r = self.router(self.p, pause_fn=lambda log: order.append("pause"))
+        self.r.prepare(lambda: None)
+        self.assertEqual(order[0], "pause", order)
+        self.assertEqual(order[1], ("profile", "headset-head-unit"), order)
+
+    def test_restore_does_not_resume_mpris(self):
+        plays = []
+
+        def pause(log):
+            plays.append("pause")
+
+        self.r = self.router(self.p, pause_fn=pause)
+        self.r.prepare(lambda: None)
+        self.r.calls_changed(1)
+        self.r.calls_changed(0)
+        self.assertEqual(plays, ["pause"])
+        self.assertEqual(self.p.profile, "a2dp-sink")
+        self.assertFalse(any("Play" in str(c) or "resume" in str(c).lower() for c in self.p.calls))
+
+    def test_repoint_streams_after_cvsd_fallback(self):
+        """pw-play/pw-record opened on the phone are moved when CVSD comes up."""
+        self.p.headset_error_remaining = 2
+        self.p.default_sink = "alsa_output.speaker"
+        self.p.default_source = "alsa_input.mic"
+        self.r.calls_changed(1)
+        self.p.spawn()
+        # knock the call streams off the car (as if they opened on the phone
+        # during the failed mSBC attempts) and re-point like a retry does.
+        self.p.stream(self.p.inputs, "pw-play")["sink"] = 1
+        self.p.stream(self.p.outputs, "pw-record")["source"] = 10
+        self.r._repoint_call_streams(CAR, str(CAR_IDX))
+        self.assertEqual(self.p.stream(self.p.inputs, "pw-play")["sink"], 2)
+        self.assertEqual(self.p.stream(self.p.outputs, "pw-record")["source"], 11)
+        self.assertTrue(any("re-pointed" in m for m in self.logs), self.logs)
+
+    def test_journal_transport_failure_triggers_retry(self):
+        fails = {"n": 1}
+
+        def fail(_since):
+            if fails["n"]:
+                fails["n"] -= 1
+                return True
+            return False
+
+        self.r = self.router(self.p, transport_fail_fn=fail)
+        self.r.prepare(lambda: None)
+        self.assertTrue(any("retrying headset-head-unit" in m for m in self.logs), self.logs)
+        self.assertTrue(self.r.ready)
+
     # ---- phone-dialled / incoming: engage at once on the first live call ----
+
     def test_incoming_or_phone_dialled_engages_before_media(self):
         self.r.calls_changed(1)
         self.assertEqual((self.p.profile, self.p.default_sink, self.p.default_source),
@@ -523,7 +625,8 @@ class AudioRouterTest(unittest.TestCase):
         done = []
         r.prepare(lambda: done.append((self.p.default_sink, self.p.default_source)))
         self.assertEqual(done, [], "dial held until nodes exist")
-        self._run(1600)
+        # node_delay=3 (~750 ms) plus TRANSPORT_STABLE_MS (1 s) before success
+        self._run(2800)
         self.assertEqual(done, [(SINK, LOOP)])
         r.calls_changed(1)
         self.p.spawn()

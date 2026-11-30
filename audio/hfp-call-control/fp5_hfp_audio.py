@@ -50,6 +50,16 @@
 #              100%. imsd-media's pw-record stream: unmute / 100% if it is
 #              muted or below the floor. Not put back at call end (0% is a
 #              dead mic; WirePlumber then saves 100% for the route).
+# Transport retry (Tesla calls 2026-11-30 14:23–14:45): the profile switch
+# logged success when the car was the default sink/source, but WirePlumber
+# then raised "Failure in Bluetooth audio transport" and the SCO nodes went
+# to error (~1 s later). Before switching, pause playing MPRIS players
+# (Pause only, never Stop or resume). After headset-head-unit, wait up to
+# 3 s for the nodes to be running and not in error; names alone are not
+# success. On transport failure or node error: retry headset-head-unit once
+# (bounce via off), then fall back to headset-head-unit-cvsd, and re-point
+# pw-play/pw-record each time. Call end still restores a2dp-sink.
+#
 # Speaker floor (Tesla call 2026-11-27 16:26: incoming VoLTE, mSBC, audio
 # both ways but very low even at max car volume). Same class of bug as the
 # mic: v3 only unmutes the SCO sink and never looks at its volume, and does
@@ -76,8 +86,12 @@ from gi.repository import GLib
 HFP_PROFILES = ("headset-head-unit", "headset-head-unit-msbc", "headset-head-unit-cvsd")
 POLL_MS = 250
 PREPARE_TIMEOUT_MS = 2500     # longest we hold the car's ATD before dialling anyway
-ENGAGE_TIMEOUT_MS = 4000
+ENGAGE_TIMEOUT_MS = 10000    # first HFP + one retry + CVSD, ~3 s each
 PREPARE_HOLD_MS = 30000       # prepared, but no call went live: put the car back
+TRANSPORT_WAIT_MS = 3000      # per profile attempt: wait for running, not just names
+TRANSPORT_STABLE_MS = 1000    # production only: stay running without error this long
+HFP_PRIMARY = "headset-head-unit"
+HFP_FALLBACK = "headset-head-unit-cvsd"
 WATCH_EVERY_MS = 1000
 WATCH_LIMIT_MS = 90000
 IDLE_POLL_MS = 5000
@@ -231,6 +245,95 @@ def is_sco(item):
         p.get("api.bluez5.codec", "") in ("cvsd", "msbc", "lc3_swb", "lc3-swb")
 
 
+def node_state(item):
+    return str((item or {}).get("state") or "").lower()
+
+
+def node_has_error(item):
+    """True if pactl/PipeWire reports the node in error."""
+    if not item:
+        return False
+    st = node_state(item)
+    return st in ("error", "failed", "invalid") or "error" in st
+
+
+def node_is_running(item):
+    """Running or idle is usable. Missing state (tests / older pactl) counts as
+    present. Suspended or error is not success."""
+    if not item:
+        return False
+    st = node_state(item)
+    if not st:
+        return True
+    return st in ("running", "idle")
+
+
+_MPRIS_SKIP = ("gnome-calls", "callaudio", "feedbackd", "org.mpris.MediaPlayer2.Player")
+
+
+def pause_mpris_players(log=print, run=subprocess.run):
+    """Pause playing MPRIS players (A2DP music) before an HFP switch.
+    Pause only, never Stop, never resume."""
+    try:
+        r = run(["busctl", "--user", "list", "--acquired"],
+                capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError) as e:
+        log("call: MPRIS list failed: %s" % type(e).__name__)
+        return 0
+    if r.returncode:
+        return 0
+    names = []
+    for line in (r.stdout or "").splitlines():
+        name = (line.split() or [""])[0]
+        if not name.startswith("org.mpris.MediaPlayer2."):
+            continue
+        low = name.lower()
+        if any(s in low for s in _MPRIS_SKIP):
+            continue
+        names.append(name)
+    paused = 0
+    for name in names:
+        short = name.rsplit(".", 1)[-1]
+        try:
+            g = run(["busctl", "--user", "get-property", name,
+                     "/org/mpris/MediaPlayer2",
+                     "org.mpris.MediaPlayer2.Player", "PlaybackStatus"],
+                    capture_output=True, text=True, timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if g.returncode or "Playing" not in (g.stdout or ""):
+            continue
+        try:
+            c = run(["busctl", "--user", "call", name,
+                     "/org/mpris/MediaPlayer2",
+                     "org.mpris.MediaPlayer2.Player", "Pause"],
+                    capture_output=True, text=True, timeout=5)
+        except (OSError, subprocess.SubprocessError) as e:
+            log("call: MPRIS Pause failed (%s): %s" % (short, type(e).__name__))
+            continue
+        if c.returncode == 0:
+            paused += 1
+            log("call: paused MPRIS player %s" % short)
+    return paused
+
+
+def journal_transport_failed(since_epoch, run=subprocess.run):
+    """True if WirePlumber logged a Bluetooth audio transport failure since since_epoch.
+    Does not print journal lines (they contain device paths)."""
+    if not since_epoch:
+        return False
+    try:
+        r = run(["journalctl", "--since",
+                 time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(since_epoch)),
+                 "--no-pager", "-o", "cat", "-t", "wireplumber", "-n", "80"],
+                capture_output=True, text=True, timeout=2)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if r.returncode:
+        return False
+    return "Failure in Bluetooth audio transport" in (r.stdout or "")
+
+
 def car_sco_sink(card, cidx, sinks):
     """The car's SCO sink (not a stale A2DP sink that is still listed)."""
     car = [s for s in sinks if _is_car(s, card, cidx)]
@@ -247,9 +350,12 @@ def car_source(card, cidx, sources):
 
 class AudioRouter:
     def __init__(self, dry=False, log=print, pactl=None, state_path=None, timers=True,
-                 wp_pid=wireplumber_pid, clock=time.monotonic):
+                 wp_pid=wireplumber_pid, clock=time.monotonic,
+                 pause_fn=None, transport_fail_fn=None):
         self.p = pactl or Pactl(dry=dry, log=log)
         self.log = log
+        self.pause_fn = pause_fn if pause_fn is not None else pause_mpris_players
+        self.transport_fail_fn = transport_fail_fn if transport_fail_fn is not None else journal_transport_failed
         rd = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
         self.state_path = state_path or os.path.join(rd, "fp5-hfp-audio.json")
         self.pref_path = self.state_path[:-5] + "-sinkpref" if self.state_path.endswith(".json") \
@@ -272,6 +378,12 @@ class AudioRouter:
         self.mic_fixes = 0        # car mic volume corrections this call
         self.speaker_fixes = 0    # HFP speaker volume corrections this call
         self.mic_guarding = False
+        self.paused_mpris = False
+        self.attempt = 0          # 0 first HFP, 1 retry HFP, 2 CVSD
+        self.t_attempt = 0.0
+        self.t_attempt_wall = 0.0
+        self.running_since = None
+        self.repointed_attempt = -1
 
     # ---- state file ----
     def _load(self):
@@ -419,6 +531,11 @@ class AudioRouter:
         self.after_engage = None
         self.seen = set()
         self.mic_fixes, self.speaker_fixes, self.mic_guarding = 0, 0, False
+        self.paused_mpris = False
+        self.attempt = 0
+        self.t_attempt = self.t_attempt_wall = 0.0
+        self.running_since = None
+        self.repointed_attempt = -1
         self.restore()
 
     # ---- engage: profile + defaults, once ----
@@ -439,7 +556,9 @@ class AudioRouter:
 
     def engage(self):
         """One step: True when the car's SCO sink and source are the defaults
-        (or there is no car, nothing to do)."""
+        *and* the bluez transport is running (not in error). A Tesla-shaped
+        default name alone is not success. On transport failure or a node in
+        error: retry headset-head-unit once, then fall back to CVSD."""
         cards_all = self.p.json("cards")
         cards = bt_cards(cards_all)
         if not cards:
@@ -465,46 +584,136 @@ class AudioRouter:
             self.restoring = None
             self._save(st)
             self.log("call: car audio -> HFP (%s was %s)" % (hfp, st.get("profile") or "?"))
+            self.attempt = 0
+            self.running_since = None
+            self.repointed_attempt = -1
+            self._pause_a2dp_once()
         card = st["card"]
         if not any(c[0] == card for c in cards):
             return True
         cidx = card_index(cards_all, card)
         active = next(c[1] for c in cards if c[0] == card)
-        if active not in HFP_PROFILES:
-            if self.profile_asked:
+        wanted = HFP_FALLBACK if self.attempt >= 2 else (st.get("hfp") or HFP_PRIMARY)
+        if active not in HFP_PROFILES or (self.attempt >= 2 and active != HFP_FALLBACK):
+            if self.profile_asked and active not in HFP_PROFILES:
                 return False  # asked once; wait for it
-            self.profile_asked = True
-            self.p.set("set-card-profile", card, st["hfp"])
+            if not self.profile_asked:
+                self._pause_a2dp_once()
+                self.p.set("set-card-profile", card, wanted)
+                self.profile_asked = True
+                self.t_attempt = self.clock()
+                self.t_attempt_wall = time.time()
             return False
         sink = car_sco_sink(card, cidx, self.p.json("sinks"))
         src = car_source(card, cidx, self.p.json("sources"))
-        if not sink or not src:
+        hard = self._transport_hard_fail(sink, src)
+        if sink and src and not hard:
+            if self.p.get("sink") != sink["name"]:
+                self.p.set("set-default-sink", sink["name"])
+            if sink.get("mute"):
+                self.p.set("set-sink-mute", sink["name"], "0")
+            if self.p.get("source") != src["name"]:
+                self.p.set("set-default-source", src["name"])
+            if src.get("mute"):
+                self.p.set("set-source-mute", src["name"], "0")
+            self._mic_floor(src, "start")
+            self._speaker_floor(sink, "start")
+            if self.attempt != self.repointed_attempt:
+                self._repoint_call_streams(card, cidx)
+                self.repointed_attempt = self.attempt
+        ok = bool(sink and src and not hard and node_is_running(sink) and node_is_running(src))
+        if not ok:
+            self.running_since = None
+            elapsed_ms = (self.clock() - (self.t_attempt or self.clock())) * 1000
+            if hard or elapsed_ms >= TRANSPORT_WAIT_MS:
+                if not self._advance_attempt(card, wanted):
+                    return False
             return False
-        if self.p.get("sink") != sink["name"]:
-            self.p.set("set-default-sink", sink["name"])
-        if sink.get("mute"):
-            self.p.set("set-sink-mute", sink["name"], "0")
-        if self.p.get("source") != src["name"]:
-            self.p.set("set-default-source", src["name"])
-        if src.get("mute"):
-            self.p.set("set-source-mute", src["name"], "0")
-        self._mic_floor(src, "start")
-        self._speaker_floor(sink, "start")
-        self.ready = True
-        v = vol_pct(src)
-        sv = vol_pct(sink)
-        extra = ""
-        tv = _transport_volume(_props(sink))
-        if tv is not None:
-            extra = ", transport volume %s" % tv
-        self.log("call: car is default sink+source (codec %s, %s source, mic was %s, speaker was %s%s) after %d ms"
-                 % (_props(sink).get("api.bluez5.codec", "?"),
-                    "loopback" if _true(_props(src).get("bluez5.loopback")) else "plain",
-                    "?" if v is None else "%d%%" % round(v),
-                    "?" if sv is None else "%d%%" % round(sv),
-                    extra,
-                    (time.monotonic() - self.t_engage) * 1000))
+        if self.timers:
+            if self.running_since is None:
+                self.running_since = self.clock()
+                return False
+            if (self.clock() - self.running_since) * 1000 < TRANSPORT_STABLE_MS:
+                return False
+        if not self.ready:
+            self.ready = True
+            v = vol_pct(src)
+            sv = vol_pct(sink)
+            extra = ""
+            tv = _transport_volume(_props(sink))
+            if tv is not None:
+                extra = ", transport volume %s" % tv
+            self.log("call: car is default sink+source (codec %s, %s source, mic was %s, speaker was %s%s) after %d ms"
+                     % (_props(sink).get("api.bluez5.codec", "?"),
+                        "loopback" if _true(_props(src).get("bluez5.loopback")) else "plain",
+                        "?" if v is None else "%d%%" % round(v),
+                        "?" if sv is None else "%d%%" % round(sv),
+                        extra,
+                        (time.monotonic() - self.t_engage) * 1000))
         return True
+
+    def _pause_a2dp_once(self):
+        if self.paused_mpris:
+            return
+        self.paused_mpris = True
+        try:
+            self.pause_fn(self.log)
+        except Exception as e:
+            self.log("call: MPRIS pause failed: %s" % type(e).__name__)
+
+    def _transport_hard_fail(self, sink, src):
+        if node_has_error(sink) or node_has_error(src):
+            return True
+        fn = self.transport_fail_fn
+        if not fn:
+            return False
+        try:
+            return bool(fn(self.t_attempt_wall))
+        except Exception:
+            return False
+
+    def _advance_attempt(self, card, current_wanted):
+        """Retry headset-head-unit once, then fall back to CVSD. False if none left."""
+        if self.attempt == 0:
+            self.attempt = 1
+            self.log("call: HFP transport failed or not running; retrying headset-head-unit")
+            self.p.set("set-card-profile", card, "off")
+            self.p.set("set-card-profile", card, HFP_PRIMARY)
+        elif self.attempt == 1:
+            self.attempt = 2
+            self.log("call: HFP transport still failing; falling back to %s" % HFP_FALLBACK)
+            self.p.set("set-card-profile", card, HFP_FALLBACK)
+        else:
+            return False
+        self.profile_asked = True
+        self.t_attempt = self.clock()
+        self.t_attempt_wall = time.time()
+        self.running_since = None
+        self.repointed_attempt = -1
+        return True
+
+    def _repoint_call_streams(self, card, cidx):
+        """Move pw-play/pw-record onto the current car SCO nodes after a profile change."""
+        sinks, sources = self.p.json("sinks"), self.p.json("sources")
+        tgt_sink, tgt_src = car_sco_sink(card, cidx, sinks), car_source(card, cidx, sources)
+        if tgt_sink:
+            by = {n.get("index"): n for n in sinks}
+            for s in call_streams(self.p.json("sink-inputs"), CALL_PLAYBACK_APPS):
+                node = by.get(s.get("sink"))
+                if node is not None and _is_car(node, card, cidx) and is_sco(node):
+                    continue
+                if self.p.set("move-sink-input", str(s.get("index")), tgt_sink["name"]):
+                    self.log("call: sink-input #%s re-pointed -> car sink" % s.get("index"))
+                    self.seen.discard(("sink-input", s.get("index")))
+        if tgt_src:
+            by = {n.get("index"): n for n in sources}
+            for s in call_streams(self.p.json("source-outputs"), CALL_CAPTURE_APPS):
+                node = by.get(s.get("source"))
+                if node is not None and _is_car(node, card, cidx):
+                    continue
+                if self.p.set("move-source-output", str(s.get("index")), tgt_src["name"]):
+                    self.log("call: source-output #%s re-pointed -> car source" % s.get("index"))
+                    self.seen.discard(("source-output", s.get("index")))
 
     # ---- car mic volume floor (v3) ----
     def _mic_floor(self, src, why):
