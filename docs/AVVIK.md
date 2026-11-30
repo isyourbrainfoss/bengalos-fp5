@@ -1,7 +1,7 @@
 # FP5 BengalOS – avviksdokument (ikke-standard oppsett)
 
 Telefon: lab-FP5, maskin «phosh» (bruker fp5), BengalOS fra intern UFS (A/B via systemd-sysupdate fra isyourbrainfoss/bengalos-fp5 fp5-feed).
-Sist oppdatert: 30. nov 2026 kl. 18:20 (norsk tid, Europe/Oslo). Nye avvik legges øverst i sin seksjon.
+Sist oppdatert: 30. nov 2026 kl. 20:05 (norsk tid, Europe/Oslo). Nye avvik legges øverst i sin seksjon.
 Prinsipp: alt som avviker fra offisiell BengalOS står her med plassering, hvorfor og hvordan det fjernes.
 
 ## 1. Bil / Tesla (Bluetooth)
@@ -81,6 +81,8 @@ Kjent åpent: lyd til bilen blir dempet etter anrop fra bilen (avdempet manuelt 
 | pstore plain-tillegg | – | se FP5-siden |
 
 ## 5. Oppdateringer
+
+- **fp5-health INSTALLERT 30.11 20:00** (Kristians ja t1193u: «Jeg tenker at en grok bot må reagere om noe feiler. implementér så vi får færre unødvendige feil i fremtiden»). Gren `feat/carried-fixes-guard` `db950c0` merget til `main` `b881b83` (vanlig merge, ingen force-push). Brukertimer `fp5-health.timer` (`OnStartupSec=3min` og daglig, `Persistent=true`) kjører en skrivebeskyttet sjekk (`check-carried-fixes --online` pluss om spa-guard har slått av overlayen, om coverart-obexd falt tilbake til stock, og om sysext `VERSION_ID` ikke matcher) og viser én Phosh-varsel på engelsk ved feil (samme feil varsles ikke om igjen). Tilstand: `~/.local/state/fp5-health/status.json` (ingen hemmeligheter). Installert som bruker fp5 (ingen `run0`, ingen restart av beskyttede tjenester). Første sjekk 20:00:08 (Europe/Oslo): `ok`, 49 påkrevde bestått, 0 mangler, 3 hoppet over (`fp5-volte-modules` gjelder ikke denne kjernen; to UKI-sjekker uten `--uki`). Telefonen er 0.26.1127.2, kjerne `7.2.8-sc7280-fp5+`. Filer: `~/.local/bin/fp5-health` sha256 `34ae58f5…78a508`, tjeneste `21c7a90c…20a7dd`, timer `53184f9f…ded973f`. Backup `~/.local/state/fp5-health/backup-20261130T200005/`. Tilbake: `sh ~/.local/state/fp5-health/backup-20261130T200005/rollback.sh` (kun `fp5-health`-brukerenheter). Lørdagsjobben for feed skal bruke `feed/sc7280/stage-release.sh` (tørrkjøring først; `CHECK_FAILED` stopper publisering). Det gamle `fp5-feed-auto.sh` skal stå uendret og stoppe når feeden har en sc7280-usr.
 
 - Egen sysupdate-feed: GitHub-utgivelsen `fp5-feed` i isyourbrainfoss/bengalos-fp5, med UKI, FP5-sysexts (device, qtee, ims-app, volte-modules, waydroid-fix) og fra 0.26.1120.1 også fp5-modemmanager og fp5-frunk-qs. Offisiell usr/UKI/waydroid kommer som før; lokale tillegg skal med automatisk når morgenjobben bruker grenen `feed/carry-local-sysexts`. Telefonen oppdateres bare når Kristian sier fra.
 - **Oppdatert til 0.26.1120.1 21.11 via Phosh OS Updates (reboot ~09:12 Europe/Oslo).** Forberedelse og forløp:
@@ -722,3 +724,21 @@ Brukermodus-gjenoppretting etter s2idle (alternativ 1). Gren `fix/bt-resume-reco
 **Etterkontroll:** hci0 fortsatt `Powered=true`. `bluetooth.service` PID 1114, `waydroid-bt-host` PID 1436, `waydroid-container` PID 1582 og `waydroid-session` PID 9158 uendret siden 08:28/08:31 (NRestarts=0). Ingen ekte recovery-syklus (ingen `last-cycle`). Journallinjer 11:10:02 er fra selvtesten (logger), ikke en ekte BT-død; watch leser bare kjerneloggen (`journalctl -k`) og ble startet etterpå. Ingen naturlig kort dvale innen ca. fire minutter etter install (ikke tvunget); frisk sti etter ekte oppvåkning er derfor ikke bekreftet ennå.
 
 **Tilbake:** `run0 sh /etc/fp5/bt-resume-recovery/rollback.sh`.
+
+## 2026-11-30 20:00 — fp5-health INSTALLERT (Kristians ja t1193u)
+
+Målet er at en slått-av fiks (som spa-overlayen etter PipeWire 1.6.11 28.11) blir sett med én gang, og at publisering til `fp5-feed` stopper hvis vaktlista feiler.
+
+**Repo:** `feat/carried-fixes-guard` `db950c0` (helsesjekk, `feed/sc7280/stage-release.sh`, stopp i gammel auto-sti når feeden har sc7280-usr) merget til `main` `b881b83` med `--no-ff` (godkjent, ingen force-push). Vaktlista er 78 elementer / 52 påkrevde.
+
+**Install på lab-FP5 20:00:05 (Europe/Oslo), bare bruker fp5, ingen `run0`:** `packaging/fp5-health/install.sh` fra staged tre under `~/fp5-health-src/`. La inn `~/.local/bin/fp5-health` sha256 `34ae58f5…78a508`, bruker-enheter `fp5-health.service` `21c7a90c…` og `fp5-health.timer` `53184f9f…` (`OnStartupSec=3min`, `OnCalendar=daily`, `Persistent=true`). Kopierte sjekker og manifest til `~/.local/share/fp5-health/`. Backup `~/.local/state/fp5-health/backup-20261130T200005/` (med `rollback.sh`). `systemctl --user enable --now fp5-health.timer` (timer enabled/active). Selve tjenesten startes ikke ved navn; fordi brukermanageren allerede hadde vært oppe mer enn tre minutter, kjørte én sjekk like etter install.
+
+**Første sjekk 20:00:08:** `status.json` `ok: true`, `version_id` 0.26.1127.2, kjerne `7.2.8-sc7280-fp5+`, 49 påkrevde bestått, 0 mangler, 3 hoppet over, `notified: false`, `check_exit` 0. Journal: `fp5-health: ok`. Før install var `fp5-health` det eneste påkrevde som manglet i `--online`. `mm-keep-ims-bearer` er på plass. Ingen beskyttede tjenester ble restartet.
+
+**Tester:** `packaging/fp5-health/tests/run.sh` på desk og på telefonen i midlertidig HOME (rører ikke ekte spa/obexd/fiks): ALL HEALTH TESTS PASSED (spa-disable varsler én gang; samme signatur varsler ikke igjen; stock obexd er et nytt sett; suksess tømmer signaturen; tilbakekomst varsler; blandet sysext-`VERSION_ID` varsler; rollback på falsk HOME).
+
+**Lesing for en Grok Bot-rutine (ingen hemmeligheter på telefonen):** fra desk, `ssh -o BatchMode=yes fp5 'cat ~/.local/state/fp5-health/status.json'`. Host-alias `fp5` (bruker fp5) ble lagt på desk 30.11; sikkerhetskopi av ssh-config: `~/.ssh/config.bak-20261130-fp5-alias`. Ikke skriv status inn i git fra telefonen.
+
+**Tilbake:** `sh ~/.local/state/fp5-health/backup-20261130T200005/rollback.sh` (stopper bare `fp5-health.timer`/`fp5-health.service`, ingen andre enheter, ingen `run0`).
+
+**Lørdags-publisering:** bruk `feed/sc7280/stage-release.sh --version V --image-dir DIR --sysext-dir DIR --uki FILE [--usr-tree DIR]` (tørrkjøring er standard). Ved `CHECK_FAILED` / avslutningskode 1: ikke `--publish`. `--publish` bare etter `DRYRUN_OK` på et ferdig gjennomgått sc7280-sett. Ikke kjør det gamle `official-20261114/auto/fp5-feed-auto.sh` for å publisere; det skal stoppe når SHA256SUMS har en `BengalOS_*.usr.raw.xz`.
