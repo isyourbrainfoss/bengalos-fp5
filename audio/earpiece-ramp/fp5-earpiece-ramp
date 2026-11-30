@@ -1,0 +1,68 @@
+#!/bin/sh
+# fp5-earpiece-ramp: avoid the loud burst in the earpiece when the voice
+# route comes up (2026-11-30 14:49 call, BT off: dummystreamhack opened the
+# hostless VoiceMMode1 FE on hw:F5,7 while the earpiece amp was already at 94%).
+#
+# Run from a drop-in on dummystreamhack@.service:
+#   pre      save the amp volumes once, drop them to the floor
+#   post     wait for the route to settle (FP5_RAMP_SETTLE_MS, default 400),
+#            restore the saved volumes
+#   restore  error/stop path: restore if anything is still saved
+# Only touches 'Amplifier L/R PCM Playback Volume' on card 0. A value that
+# someone else changed during the settle window is left alone.
+set -u
+CARD=${FP5_RAMP_CARD:-0}
+LOW=${FP5_RAMP_LOW:-0}
+SETTLE_MS=${FP5_RAMP_SETTLE_MS:-400}
+STATE=${FP5_RAMP_STATE:-${XDG_RUNTIME_DIR:-/tmp}/fp5-earpiece-ramp.saved}
+AMIXER=${FP5_RAMP_AMIXER:-amixer}
+CTLS="L R"
+
+log() { echo "fp5-earpiece-ramp: $*"; }
+
+get() { # $1=L|R -> raw value
+	"$AMIXER" -c "$CARD" cget name="Amplifier $1 PCM Playback Volume" 2>/dev/null |
+		sed -n 's/^ *: values=\([0-9]*\).*/\1/p' | head -n1
+}
+set_() { "$AMIXER" -c "$CARD" -q cset name="Amplifier $1 PCM Playback Volume" "$2" >/dev/null 2>&1; }
+
+restore() {
+	[ -f "$STATE" ] || return 0
+	while read -r ch val; do
+		[ -n "$val" ] || continue
+		cur=$(get "$ch")
+		if [ "$cur" = "$LOW" ]; then
+			set_ "$ch" "$val" && log "restored $ch=$val"
+		else
+			log "left $ch=$cur (changed during settle)"
+		fi
+	done < "$STATE"
+	rm -f "$STATE"
+}
+
+case "${1:-}" in
+pre)
+	if [ ! -f "$STATE" ]; then
+		: > "$STATE.tmp"
+		for ch in $CTLS; do
+			v=$(get "$ch")
+			[ -n "$v" ] && echo "$ch $v" >> "$STATE.tmp"
+		done
+		mv "$STATE.tmp" "$STATE"
+	fi
+	for ch in $CTLS; do set_ "$ch" "$LOW"; done
+	log "amp lowered for route-up"
+	;;
+post)
+	sleep "$(awk "BEGIN{printf \"%.3f\", $SETTLE_MS/1000}")"
+	restore
+	;;
+restore)
+	restore
+	;;
+*)
+	echo "usage: $0 pre|post|restore" >&2
+	exit 2
+	;;
+esac
+exit 0
