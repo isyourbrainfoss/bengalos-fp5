@@ -1040,7 +1040,7 @@ items:
     name: "Call-risk hardening (ring on phone, HFP after answer, CS speakerphone, car-lost handset, call-health)"
     why: "1 Dec 2026 risk analysis of calls with the Tesla: ringtone into a fresh SCO sink, CS calls routed to a silent car, no fallback when the car link drops mid-call, steering-wheel volume overridden, wrong HFP device with headphones, CHLD=0 ending the active call, silent profile after missed 07:00, SIM lock / VoLTE loss unnoticed."
     branch: "fix/call-risk-hardening"
-    commit: "PENDING"
+    commit: "5baddc3b"
     where: "${HOME}/.local/share/fp5-hfp-staging-speaker-floor/{fp5-hfp-modem-bridge,fp5_hfp_audio.py}; ${HOME}/.local/share/wireplumber/scripts/fp5/ring-to-speaker.lua + wireplumber.conf.d/62-fp5-ring-to-speaker.conf; ${HOME}/.local/bin/fp5-call-health, fp5-resume-check; user units fp5-call-health.timer, fp5-resume-check.service"
     upstreamable: no
     upstreamable_reason: "Local Tesla/imsd call behaviour and phone health checks."
@@ -1073,7 +1073,7 @@ items:
       - kind: exists
         path: "${HOME}/.local/bin/fp5-call-health"
         executable: true
-        last_known_sha256_prefix: "e0b0199e"
+        last_known_sha256_prefix: "5823e34d"
       - kind: unit
         name: fp5-call-health.timer
         user: true
