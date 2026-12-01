@@ -53,6 +53,13 @@
 #   start-up if the running gnome-calls already logged "Ofono vanished".
 # - diagnostics: log once when PipeWire reads a call's state, and log car
 #   commands for unknown call objects (car hangup at 16:05 left no trace).
+# Call-risk hardening (2026-12-01, fix/call-risk-hardening):
+# - incoming calls: the car goes to HFP only once the call is answered (car
+#   ATA or the call becomes active), not while it rings. On 30.11 14:23 the
+#   ringtone went into the fresh SCO sink and the transport failed 0.3 s later.
+# - CS-origin calls never switch the car to HFP: CS audio is the hostless
+#   voice path (UCM VoiceMMode1), not pw-play/pw-record, so the car would only
+#   get silence. The audio router turns the speakerphone on instead and logs it.
 import argparse, os, re, signal, subprocess, sys, syslog, time
 
 import gi
@@ -174,6 +181,7 @@ class Call:
             self.direction = MM_DIR_INCOMING if st in ("incoming", "waiting") else MM_DIR_OUTGOING
             self.number = props.get("LineIdentification", "") or ""
         self.reason = REASON_INCOMING if self.direction == MM_DIR_INCOMING else REASON_OUTGOING
+        self.car_answered = False  # the car sent ATA for this call
         self.multiparty = bool(props.get("Multiparty", False))
         self.reg_id = 0
 
@@ -471,6 +479,9 @@ class Bridge:
                 cs = call.origin == ORIGIN_CS
                 if method == "Accept":
                     log("car: accept %s (%s)" % (call.path.rsplit("/", 1)[-1], call.origin))
+                    if not call.car_answered:
+                        call.car_answered = True
+                        self._audio()  # start the HFP switch now, while imsd answers
                     if cs:
                         return self._mm(call.backend_path, IF_CALL, "Accept", None, inv)
                     return self._ofono(call.ofono_path, "org.ofono.VoiceCall", "Answer", None, inv)
@@ -506,7 +517,8 @@ class Bridge:
             return self._prepare_audio(lambda: self._dial_ims(number, inv))
         if self.cs_ok():
             log("car: dial request via CS (IMS not available)")
-            return self._prepare_audio(lambda: self._dial_cs(number, inv))
+            # CS audio never reaches the car (hostless voice path): no HFP prepare
+            return self._dial_cs(number, inv)
         log("car: dial request refused: no VoLTE and no CS", syslog.LOG_WARNING)
         return inv.return_dbus_error(ERR_FAILED, "no service")
 
@@ -539,6 +551,7 @@ class Bridge:
                 log("VoLTE Dial failed after %.1f s: %s" % (took, errname(e)), syslog.LOG_WARNING)
                 if took < FAST_FAIL_S and not new_ims and self.cs_ok():
                     log("falling back to CS")
+                    self._audio_abort()  # CS audio does not use the car's HFP link
                     return self._dial_cs(number, inv)
                 self._audio_abort()
                 return inv.return_dbus_error(ERR_FAILED, "dial failed")
@@ -698,10 +711,28 @@ class Bridge:
     def live_calls(self):
         return [c for c in self.calls.values() if c.state != MM_CALL_STATE_TERMINATED]
 
+    @staticmethod
+    def car_audio_wanted(call):
+        """IMS calls only (CS is hostless). An incoming call only once it is
+        answered: by the car (ATA) or anywhere (state active/held)."""
+        if call.origin != ORIGIN_IMS or call.state == MM_CALL_STATE_TERMINATED:
+            return False
+        ringing = call.state in (MM_CALL_STATE["incoming"], MM_CALL_STATE["waiting"])
+        return not (call.direction == MM_DIR_INCOMING and ringing and not call.car_answered)
+
+    @staticmethod
+    def cs_audio_live(call):
+        return call.origin == ORIGIN_CS and call.state in (
+            MM_CALL_STATE["dialing"], MM_CALL_STATE["alerting"], MM_CALL_STATE["active"],
+            MM_CALL_STATE["held"])
+
     def _audio(self):
         live = self.live_calls()
         if self.audio:
-            self.audio.calls_changed(len(live))
+            self.audio.calls_changed(len([c for c in live if self.car_audio_wanted(c)]))
+            cs_changed = getattr(self.audio, "cs_calls_changed", None)
+            if cs_changed:
+                cs_changed(len([c for c in live if self.cs_audio_live(c)]))
         if self.refresher and not live:
             self.refresher.calls_idle()
         if live:

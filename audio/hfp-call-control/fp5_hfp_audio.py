@@ -84,14 +84,48 @@
 #              (mpris-guard still handles a post-call 0%).
 # Idle: if WirePlumber restarts (or the bridge starts) while the car is the
 # default sink, put it back as default once its A2DP sink reappears.
-# Never touches the ALSA card, mixers or the modem. Never logs node names
-# (they carry the car's Bluetooth address).
+# Call-risk hardening (2026-12-01, fix/call-risk-hardening):
+#   car choice  with several HFP devices (headphones + car) prefer the one
+#               that looks like the car (alias/description "Tesla"), warn
+#               (count only) when more than one is connected.
+#   CS calls    the bridge no longer counts them as car calls; while one is
+#               live and a car is connected the speakerphone is turned on via
+#               callaudiod (CS audio is hostless, the car would get silence).
+#   car lost    the car's Bluetooth link drops mid-call (walking away, car
+#               off): ADC1 on (the car path left it alone), the phone card to
+#               "Voice Call (Earpiece, Mic1)", pw-play/pw-record moved to the
+#               handset nodes. No re-engage when the car comes back (v2 rule);
+#               at call end the phone card goes back to HiFi and, once the car
+#               reconnects, its card back to the remembered A2DP profile.
+#   speaker     the floor writes at call start (<50% -> 100%); mid-call only
+#               when the speaker is at 0%, so the steering-wheel volume wins.
+#   polling     one `pactl subscribe` wakes the engage step on card/sink/
+#               source events; the timer fallback is 1 s while the subscriber
+#               runs (250 ms only if it is down). pactl list output is cached
+#               for 200 ms (dropped on every write and event); the journal
+#               transport check runs at most once per second.
+# The car path never touches the ALSA card or mixers; only the car-lost
+# fallback above does (ADC1, phone card profile). Never touches the modem.
+# Never logs node names (they carry the car's Bluetooth address).
 import json, os, re, subprocess, time
 
 from gi.repository import GLib
 
 HFP_PROFILES = ("headset-head-unit", "headset-head-unit-msbc", "headset-head-unit-cvsd")
-POLL_MS = 250
+POLL_MS = 250                 # only while the pactl subscriber is down
+POLL_EVENT_MS = 1000          # fallback tick while the subscriber runs
+EVENT_DEBOUNCE_MS = 100
+CACHE_S = 0.2
+JOURNAL_MIN_S = 1.0
+CAR_HINTS = ("tesla",)
+PHONE_CARD = "alsa_card.platform-sound"
+PHONE_SINK_PREFIX = "alsa_output.platform-sound"
+PHONE_SOURCE_PREFIX = "alsa_input.platform-sound"
+HANDSET_PROFILE = "Voice Call (Earpiece, Mic1)"
+PHONE_IDLE_PROFILE = "HiFi"
+ALSA_CARD_ID = os.environ.get("FP5_CALL_MIC_CARD", "F5")
+CAR_LOST_CHECKS = 2           # mic-guard ticks (2 s each) with the car gone
+HANDSET_WAIT_MS = 3000
 PREPARE_TIMEOUT_MS = 2500     # longest we hold the car's ATD before dialling anyway
 ENGAGE_TIMEOUT_MS = 10000    # first HFP + one retry + CVSD, ~3 s each
 PREPARE_HOLD_MS = 30000       # prepared, but no call went live: put the car back
@@ -117,13 +151,26 @@ CALL_PLAYBACK_APPS = ("pw-play", "pw-cat")
 
 
 class Pactl:
-    def __init__(self, dry=False, log=print):
-        self.dry, self.log = dry, log
+    def __init__(self, dry=False, log=print, clock=time.monotonic):
+        self.dry, self.log, self.clock = dry, log, clock
+        self.cache = {}
 
     def _run(self, *args):
         return subprocess.run(["pactl", *args], capture_output=True, text=True, timeout=5)
 
+    def invalidate(self):
+        self.cache.clear()
+
+    def _cached(self, key):
+        hit = self.cache.get(key)
+        if hit and self.clock() - hit[0] < CACHE_S:
+            return True, hit[1]
+        return False, None
+
     def json(self, what):
+        ok, v = self._cached(("json", what))
+        if ok:
+            return json.loads(v)
         try:
             r = self._run("-f", "json", "list", what)
         except (OSError, subprocess.SubprocessError):
@@ -131,18 +178,27 @@ class Pactl:
         if r.returncode:
             return []
         try:
-            return json.loads(r.stdout or "[]")
+            out = json.loads(r.stdout or "[]")
         except ValueError:
             return []
+        self.cache[("json", what)] = (self.clock(), r.stdout or "[]")
+        return out
 
     def get(self, what):
+        ok, v = self._cached(("get", what))
+        if ok:
+            return v
         try:
             r = self._run("get-default-" + what)
         except (OSError, subprocess.SubprocessError):
             return ""
-        return r.stdout.strip() if r.returncode == 0 else ""
+        out = r.stdout.strip() if r.returncode == 0 else ""
+        if r.returncode == 0:
+            self.cache[("get", what)] = (self.clock(), out)
+        return out
 
     def set(self, *args):
+        self.invalidate()
         if self.dry:
             self.log("dry: pactl " + re.sub(r"([0-9A-Fa-f]{2}[:_]){5}[0-9A-Fa-f]{2}", "XX", " ".join(args)))
             return True
@@ -207,6 +263,94 @@ def bt_cards(cards):
         if hfp:
             out.append((c["name"], c.get("active_profile", ""), hfp[0]))
     return out
+
+
+def _card_text(card):
+    p = card.get("properties", {}) or {}
+    return " ".join(str(p.get(k, "")) for k in
+                    ("device.description", "device.alias", "bluez5.alias", "device.product.name")).lower()
+
+
+def pick_car(cards_all, log=print):
+    """(card, active_profile, hfp_profile) of the car among the connected HFP
+    cards, or None. Prefers an alias/description with a CAR_HINTS word; logs
+    a count-only warning when several HFP devices are connected."""
+    cards = bt_cards(cards_all)
+    if not cards:
+        return None
+    if len(cards) == 1:
+        return cards[0]
+    text = {c.get("name"): _card_text(c) for c in cards_all}
+    car = [c for c in cards if any(h in text.get(c[0], "") for h in CAR_HINTS)]
+    if car:
+        log("call: %d Bluetooth HFP devices connected; using the car" % len(cards))
+        return car[0]
+    log("call: %d Bluetooth HFP devices connected, none looks like the car; using the first" % len(cards))
+    return cards[0]
+
+
+def callaudio_speaker(on, run=subprocess.run):
+    """callaudiod EnableSpeaker(on) on the session bus. True on success."""
+    try:
+        r = run(["gdbus", "call", "--session", "--dest", "org.mobian_project.CallAudio",
+                 "--object-path", "/org/mobian_project/CallAudio",
+                 "--method", "org.mobian_project.CallAudio.EnableSpeaker", "true" if on else "false"],
+                capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode == 0 and "false" not in (r.stdout or "")
+
+
+def adc1_on(run=subprocess.run):
+    """Turn the phone's call mic port on (same write as fp5-call-mic-early)."""
+    try:
+        r = run(["amixer", "-q", "-c", ALSA_CARD_ID, "cset", "name=ADC1 Switch", "on"],
+                capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode == 0
+
+
+class PactlSubscriber:
+    """`pactl subscribe` in the main loop: calls on_event() for card, sink,
+    source and server events. Respawns (5 s, then up to 60 s) if it exits."""
+    KINDS = (" card ", " sink ", " source ", " server")
+
+    def __init__(self, on_event, log=print):
+        self.on_event, self.log = on_event, log
+        self.proc = None
+        self.backoff = 5
+        self.alive = False
+
+    def start(self):
+        from gi.repository import Gio
+        try:
+            self.proc = Gio.Subprocess.new(["pactl", "subscribe"],
+                                           Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE)
+        except GLib.Error as e:
+            self.log("audio: pactl subscribe failed (%s); polling every %d ms" % (e.message[:60], POLL_MS))
+            return self._retry()
+        self.alive = True
+        self.stream = Gio.DataInputStream.new(self.proc.get_stdout_pipe())
+        self.stream.read_line_async(GLib.PRIORITY_DEFAULT, None, self._line)
+
+    def _retry(self):
+        self.alive = False
+        GLib.timeout_add_seconds(self.backoff, lambda: (self.start(), False)[1])
+        self.backoff = min(60, self.backoff * 2)
+
+    def _line(self, stream, res):
+        try:
+            line, _ = stream.read_line_finish_utf8(res)
+        except GLib.Error:
+            line = None
+        if line is None:
+            self.log("audio: pactl subscribe ended; polling every %d ms until it is back" % POLL_MS)
+            return self._retry()
+        self.backoff = 5
+        if any(k in line for k in self.KINDS):
+            self.on_event()
+        stream.read_line_async(GLib.PRIORITY_DEFAULT, None, self._line)
 
 
 def card_index(cards, name):
@@ -372,8 +516,22 @@ def car_source(card, cidx, sources):
 class AudioRouter:
     def __init__(self, dry=False, log=print, pactl=None, state_path=None, timers=True,
                  wp_pid=wireplumber_pid, clock=time.monotonic,
-                 pause_fn=None, transport_fail_fn=None):
+                 pause_fn=None, transport_fail_fn=None, speaker_fn=None, adc1_fn=None):
         self.p = pactl or Pactl(dry=dry, log=log)
+        self.dry = dry
+        self.speaker_fn = speaker_fn if speaker_fn is not None else callaudio_speaker
+        self.adc1_fn = adc1_fn if adc1_fn is not None else adc1_on
+        self.cs_live = 0
+        self.cs_speaker = False      # we turned the speakerphone on for a CS call
+        self.car_lost = False        # car link dropped mid-call, call moved to handset
+        self.car_gone_ticks = 0
+        self.handset_switched = False
+        self.profile_back = None     # (card, profile) to restore once the car reconnects
+        self.wakers = {}             # GLib source id -> step callback (event driven polls)
+        self.subscriber = None
+        self.wake_pending = False
+        self.journal_at = -1e9
+        self.journal_last = False
         self.log = log
         self.pause_fn = pause_fn if pause_fn is not None else pause_mpris_players
         self.transport_fail_fn = transport_fail_fn if transport_fail_fn is not None else journal_transport_failed
@@ -428,9 +586,10 @@ class AudioRouter:
             pass
 
     # ---- timers ----
-    def _poll(self, every_ms, limit_ms, step, on_end=None):
+    def _poll(self, every_ms, limit_ms, step, on_end=None, wake=False):
         """step() now, then every every_ms until it returns True or limit_ms
-        has passed; then on_end(ok). Without timers (tests) it loops at once."""
+        has passed; then on_end(ok). Without timers (tests) it loops at once.
+        wake=True: pactl subscribe events also run the step at once."""
         gen = self.gen
         if not self.timers:
             ok = False
@@ -463,6 +622,40 @@ class AudioRouter:
             return True
         box.append(GLib.timeout_add(every_ms, cb))
         self.pending.add(box[0])
+        if wake:
+            self.wakers[box[0]] = cb
+
+    # ---- pactl subscribe: event-driven engage ----
+    def _subscribed(self):
+        return bool(self.subscriber and self.subscriber.alive)
+
+    def _engage_every_ms(self):
+        return POLL_EVENT_MS if self._subscribed() else POLL_MS
+
+    def on_pactl_event(self):
+        inv = getattr(self.p, "invalidate", None)
+        if inv:
+            inv()
+        if not self.wakers or self.wake_pending:
+            return
+        self.wake_pending = True
+        GLib.timeout_add(EVENT_DEBOUNCE_MS, self._wake_all)
+
+    def _wake_all(self):
+        self.wake_pending = False
+        for sid, cb in list(self.wakers.items()):
+            if sid not in self.pending:
+                self.wakers.pop(sid, None)
+                continue
+            if cb() is False:
+                self.wakers.pop(sid, None)
+                GLib.source_remove(sid)
+        return False
+
+    def start_subscriber(self):
+        if self.timers and not self.dry and self.subscriber is None:
+            self.subscriber = PactlSubscriber(self.on_pactl_event, log=self.log)
+            self.subscriber.start()
 
     def _once(self, ms, fn):
         if not self.timers:
@@ -483,6 +676,7 @@ class AudioRouter:
         for t in list(self.pending):
             GLib.source_remove(t)
         self.pending.clear()
+        self.wakers.clear()
         self.hold = None
 
     # ---- events ----
@@ -545,6 +739,7 @@ class AudioRouter:
         self.idle_check()
         if self.timers:
             GLib.timeout_add(IDLE_POLL_MS, lambda: (self.idle_check(), True)[1])
+        self.start_subscriber()
 
     def _end(self):
         self.gen += 1
@@ -559,7 +754,88 @@ class AudioRouter:
         self.running_since = None
         self.repointed_attempt = -1
         self.saw_running = False
+        self.car_gone_ticks = 0
+        if self.car_lost:
+            self._end_car_lost()
         self.restore()
+
+    # ---- CS calls: no car HFP, speakerphone while a car is connected ----
+    def cs_calls_changed(self, n):
+        was, self.cs_live = self.cs_live, n
+        if n and not was:
+            try:
+                if not bt_cards(self.p.json("cards")):
+                    return
+                ok = self.speaker_fn(True)
+                self.cs_speaker = bool(ok)
+                self.log("call: CS call with the car connected: car audio not used (CS voice is "
+                         "not routable to HFP here); speakerphone %s" % ("on" if ok else "FAILED"))
+            except Exception as e:
+                self.log("call: CS speakerphone failed: %s" % type(e).__name__)
+        elif not n and was and self.cs_speaker:
+            self.cs_speaker = False
+            try:
+                self.speaker_fn(False)
+            except Exception:
+                pass
+            self.log("call: CS call ended: speakerphone off")
+
+    # ---- car lost mid-call: move the call to the handset ----
+    def _car_lost_check(self, st, cards_all):
+        """True if the car is gone (card not connected) for CAR_LOST_CHECKS ticks."""
+        if self.car_lost or not st:
+            return False
+        if any(c[0] == st.get("card") for c in bt_cards(cards_all)):
+            self.car_gone_ticks = 0
+            return False
+        self.car_gone_ticks += 1
+        return self.car_gone_ticks >= CAR_LOST_CHECKS
+
+    def _car_lost(self, st):
+        self.car_lost = True
+        self.ready = False
+        self.profile_back = (st.get("card"), st.get("profile")) if st.get("profile") else None
+        self._clear()  # fp5-call-mic / -early: this is no longer a car call
+        self.log("call: car Bluetooth link lost mid-call: moving the call to the earpiece")
+        ok = self.adc1_fn()
+        self.log("call: ADC1 on for the phone mic%s" % ("" if ok else " FAILED"))
+        cards = self.p.json("cards")
+        phone = next((c for c in cards if c.get("name") == PHONE_CARD), None)
+        if phone and HANDSET_PROFILE in (phone.get("profiles") or {}) and \
+                not str(phone.get("active_profile", "")).startswith("Voice Call"):
+            if self.p.set("set-card-profile", PHONE_CARD, HANDSET_PROFILE):
+                self.handset_switched = True
+        self._poll(POLL_MS, HANDSET_WAIT_MS, self._handset_step,
+                   lambda ok: ok or self.log("call: handset nodes not found; streams left where WirePlumber put them"))
+
+    def _handset_step(self):
+        sink = next((s["name"] for s in self.p.json("sinks")
+                     if s.get("name", "").startswith(PHONE_SINK_PREFIX)), None)
+        src = next((s["name"] for s in self.p.json("sources")
+                    if s.get("name", "").startswith(PHONE_SOURCE_PREFIX)
+                    and not s.get("name", "").endswith(".monitor")), None)
+        if not sink or not src:
+            return False
+        if self.p.get("sink") != sink:
+            self.p.set("set-default-sink", sink)
+        if self.p.get("source") != src:
+            self.p.set("set-default-source", src)
+        moved = 0
+        for s in call_streams(self.p.json("sink-inputs"), CALL_PLAYBACK_APPS):
+            if self.p.set("move-sink-input", str(s.get("index")), sink):
+                moved += 1
+        for s in call_streams(self.p.json("source-outputs"), CALL_CAPTURE_APPS):
+            if self.p.set("move-source-output", str(s.get("index")), src):
+                moved += 1
+        self.log("call: call audio on the handset (%d stream(s) moved)" % moved)
+        return True
+
+    def _end_car_lost(self):
+        self.car_lost = False
+        if self.handset_switched:
+            self.handset_switched = False
+            if self.p.set("set-card-profile", PHONE_CARD, PHONE_IDLE_PROFILE):
+                self.log("call ended: phone card back to %s" % PHONE_IDLE_PROFILE)
 
     # ---- engage: profile + defaults, once ----
     def _start_engage(self, limit_ms, then):
@@ -575,7 +851,7 @@ class AudioRouter:
             nxt, self.after_engage = self.after_engage, None
             if nxt:
                 nxt(ok)
-        self._poll(POLL_MS, limit_ms, self.engage, end)
+        self._poll(self._engage_every_ms(), limit_ms, self.engage, end, wake=True)
 
     def engage(self):
         """One step: True when the car's SCO sink and source are the defaults
@@ -588,7 +864,7 @@ class AudioRouter:
             return True
         st = self._load()
         if st is None:
-            card, prev, hfp = cards[0]
+            card, prev, hfp = pick_car(cards_all, self.log)
             st = {"card": card, "profile": prev, "hfp": hfp,
                   "sink": self.p.get("sink"), "source": self.p.get("source")}
             # remember A2DP volume before the HFP switch, in case a 100%
@@ -627,6 +903,7 @@ class AudioRouter:
                 self.profile_asked = True
                 self.t_attempt = self.clock()
                 self.t_attempt_wall = time.time()
+                self.journal_at = -1e9
             return False
         sink = car_sco_sink(card, cidx, self.p.json("sinks"))
         src = car_source(card, cidx, self.p.json("sources"))
@@ -701,10 +978,14 @@ class AudioRouter:
         fn = self.transport_fail_fn
         if not fn:
             return False
+        if self.timers and self.clock() - self.journal_at < JOURNAL_MIN_S:
+            return self.journal_last
         try:
-            return bool(fn(self.t_attempt_wall))
+            self.journal_last = bool(fn(self.t_attempt_wall))
         except Exception:
-            return False
+            self.journal_last = False
+        self.journal_at = self.clock()
+        return self.journal_last
 
     def _advance_attempt(self, card, current_wanted):
         """Retry headset-head-unit once, then fall back to CVSD. False if none left."""
@@ -722,6 +1003,7 @@ class AudioRouter:
         self.profile_asked = True
         self.t_attempt = self.clock()
         self.t_attempt_wall = time.time()
+        self.journal_at = -1e9
         self.running_since = None
         self.repointed_attempt = -1
         self.saw_running = False
@@ -776,6 +1058,8 @@ class AudioRouter:
         v = vol_pct(sink)
         if v is None or v >= SPEAKER_FLOOR_PCT:
             return False
+        if why == "during call" and v >= 1:
+            return False  # mid-call: only a 0% speaker; the wheel volume wins
         if self.speaker_fixes >= SPEAKER_FIX_MAX:
             if self.speaker_fixes == SPEAKER_FIX_MAX:
                 self.speaker_fixes += 1
@@ -805,7 +1089,11 @@ class AudioRouter:
         if not st:
             return True
         card = st["card"]
-        cidx = card_index(self.p.json("cards"), card)
+        cards_all = self.p.json("cards")
+        if self._car_lost_check(st, cards_all):
+            self._car_lost(st)
+            return True
+        cidx = card_index(cards_all, card)
         src = car_source(card, cidx, self.p.json("sources"))
         if src is not None:
             self._mic_floor(src, "during call")
@@ -960,9 +1248,24 @@ class AudioRouter:
         except OSError:
             pass
 
+    def _profile_back_step(self):
+        """After a car-lost call: once the car reconnects with an HFP profile
+        and no call is live, put its card back to the remembered profile."""
+        card, prof = self.profile_back
+        for c in self.p.json("cards"):
+            if c.get("name") != card:
+                continue
+            if c.get("active_profile") in HFP_PROFILES and prof not in HFP_PROFILES:
+                if self.p.set("set-card-profile", card, prof):
+                    self.log("audio: car reconnected after a lost call: back to %s" % prof)
+            self.profile_back = None
+            return
+
     def idle_check(self):
         if self.live or self._load():
             return
+        if self.profile_back:
+            self._profile_back_step()
         pid = self.wp_pid_fn()
         if pid and self.wp_pid and pid != self.wp_pid:
             self.grace_until = self.clock() + SINK_GRACE_S
