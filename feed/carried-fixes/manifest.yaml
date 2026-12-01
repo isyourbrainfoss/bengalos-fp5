@@ -161,7 +161,7 @@ items:
     name: "cameractrl overlay in the FP5 image"
     why: "Upstream only installs cameractrl when the mkosi profile is device-sdm670 or device-sdm845 (phosh qcom.conf). device-fp5 never matched, so FP5 images lacked the Snapshot focus/exposure overlay. Kristian asked to add it (t1196u)."
     branch: "feat/fp5-cameractrl"
-    commit: "e845f9b"
+    commit: "80f8e88"
     where: "image/device-fp5/mkosi.conf Packages= and usr/bin/cameractrl in the sc7280 usr image"
     upstreamable: later
     upstreamable_reason: "When a device-fp5 or device-sc7280 profile is offered upstream, add it to the Match in phosh/mkosi.conf.d/qcom.conf. Until then the package stays in the local device-fp5 Packages= list."
