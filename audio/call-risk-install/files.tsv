@@ -1,0 +1,23 @@
+# src (relative to audio/)	dest (~ = $HOME)	mode	note
+hfp-call-control/fp5-hfp-modem-bridge	~/.local/share/fp5-hfp-staging-speaker-floor/fp5-hfp-modem-bridge	0755	items 2,5 (bridge restart)
+hfp-call-control/fp5_hfp_audio.py	~/.local/share/fp5-hfp-staging-speaker-floor/fp5_hfp_audio.py	0644	items 5,6,7,8,10 (bridge restart)
+car-buttons/fp5-car-mpris-guard	~/.local/bin/fp5-car-mpris-guard	0755	item 7 (next guard start: reboot)
+call-health/fp5-call-health	~/.local/bin/fp5-call-health	0755	item 3
+call-health/fp5-quiet-hours-apply	~/.local/bin/fp5-quiet-hours-apply	0755	item 4
+call-health/fp5-resume-check	~/.local/bin/fp5-resume-check	0755	item 3
+call-health/systemd/fp5-call-health.service	~/.config/systemd/user/fp5-call-health.service	0644	item 3
+call-health/systemd/fp5-call-health.timer	~/.config/systemd/user/fp5-call-health.timer	0644	item 3
+call-health/systemd/fp5-resume-check.service	~/.config/systemd/user/fp5-resume-check.service	0644	item 3
+call-health/systemd/fp5-quiet-hours-login.service	~/.config/systemd/user/fp5-quiet-hours-login.service	0644	item 4
+call-health/systemd/fp5-quiet-hours-off.timer.d/50-fp5-persistent.conf	~/.config/systemd/user/fp5-quiet-hours-off.timer.d/50-fp5-persistent.conf	0644	item 4
+call-health/systemd/fp5-quiet-hours-off.service.d/50-fp5-window.conf	~/.config/systemd/user/fp5-quiet-hours-off.service.d/50-fp5-window.conf	0644	item 4
+hfp-call-control/wireplumber/ring-to-speaker.lua	~/.local/share/wireplumber/scripts/fp5/ring-to-speaker.lua	0644	item 2 (WirePlumber start: reboot)
+hfp-call-control/wireplumber/62-fp5-ring-to-speaker.conf	~/.config/wireplumber/wireplumber.conf.d/62-fp5-ring-to-speaker.conf	0644	item 2 (WirePlumber start: reboot)
+call-risk-install/memprot-small.conf	~/.config/systemd/user/fp5-repeat-caller.service.d/60-fp5-memprot.conf	0644	item 10 memprot
+call-risk-install/memprot-small.conf	~/.config/systemd/user/fp5-car-mpris-guard.service.d/60-fp5-memprot.conf	0644	item 10 memprot
+call-risk-install/memprot-small.conf	~/.config/systemd/user/mpris-proxy.service.d/60-fp5-memprot.conf	0644	item 10 memprot
+call-risk-install/memprot-small.conf	~/.config/systemd/user/fp5-callaudiod-watch.service.d/60-fp5-memprot.conf	0644	item 10 memprot
+call-risk-install/memprot-small.conf	~/.config/systemd/user/fp5-call-mic.service.d/60-fp5-memprot.conf	0644	item 10 memprot
+call-risk-install/memprot-small.conf	~/.config/systemd/user/fp5-clocks-alarm-sound.service.d/60-fp5-memprot.conf	0644	item 10 memprot
+call-risk-install/memprot-small.conf	~/.config/systemd/user/obex.service.d/60-fp5-memprot.conf	0644	item 10 memprot
+call-risk-install/manifest.yaml	~/.local/share/fp5-health/manifest.yaml	0644	carried-fixes (new hashes)
