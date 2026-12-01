@@ -12,6 +12,13 @@ trap 'rm -rf "$TMP"' EXIT
 fail() { echo "TEST FAIL: $*" >&2; exit 1; }
 say() { echo "ok: $*"; }
 
+
+# device-fp5 must keep pulling cameractrl (upstream qcom.conf only matches sdm670/sdm845).
+if ! grep -Eq '^[[:space:]]+cameractrl[[:space:]]*$' "$ROOT/image/device-fp5/mkosi.conf"; then
+  fail "image/device-fp5/mkosi.conf dropped cameractrl from Packages="
+fi
+say "device-fp5 mkosi.conf still lists cameractrl"
+
 # --- manifest loads, ids are in the doc, regexes survived the parser ---
 python3 - "$ROOT" << 'PY' || fail "manifest/doc assertions"
 import importlib.util, re, sys
@@ -38,6 +45,7 @@ req = [i["id"] for i in data["items"] if i["required"]]
 if "mm-keep-ims-bearer" not in req or len(req) < 40:
     raise SystemExit("required set looks wrong: %s" % len(req))
 PY
+
 say "manifest loads and docs name every id"
 
 # --- tree whose ModemManager lacks the spare string ---

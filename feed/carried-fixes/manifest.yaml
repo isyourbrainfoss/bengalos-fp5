@@ -157,6 +157,26 @@ items:
       - kind: exists
         path: usr/lib/systemd/system-preset/09-bengalos-fp5.preset
 
+  - id: fp5-cameractrl
+    name: "cameractrl overlay in the FP5 image"
+    why: "Upstream only installs cameractrl when the mkosi profile is device-sdm670 or device-sdm845 (phosh qcom.conf). device-fp5 never matched, so FP5 images lacked the Snapshot focus/exposure overlay. Kristian asked to add it (t1196u)."
+    branch: "feat/fp5-cameractrl"
+    commit: "e845f9b"
+    where: "image/device-fp5/mkosi.conf Packages= and usr/bin/cameractrl in the sc7280 usr image"
+    upstreamable: later
+    upstreamable_reason: "When a device-fp5 or device-sc7280 profile is offered upstream, add it to the Match in phosh/mkosi.conf.d/qcom.conf. Until then the package stays in the local device-fp5 Packages= list."
+    scope: image
+    profiles:
+      - feed
+      - daily
+    required: false
+    status_on_phone_20261126: missing
+    note: "Not required for --online or --sysext-dir until an image that contains it is installed (1127.2 does not). feed/carried-fixes/tests/run.sh greps the recipe. feed/sc7280/stage-release.sh fails if --usr-tree is set and usr/bin/cameractrl is missing. Promote to required after the first such image is on the phone."
+    checks:
+      - kind: exists
+        path: usr/bin/cameractrl
+        executable: true
+
   - id: fp5-phoc-resume
     name: "phoc keeps the DRM output across session pause"
     why: "wlroots 0.20 destroys outputs when logind pauses DRM, so Phosh dies on resume and clients go blurry."

@@ -169,12 +169,12 @@ phosh, and gnome-calls are printed as `SKIP` on that profile. Forgetting
 
 ## Counts
 
-78 items, 52 required.
+79 items, 52 required.
 
 | Scope | Items | Required |
 |---|---:|---:|
 | sysext | 10 | 9 |
-| image | 4 | 3 |
+| image | 5 | 3 |
 | version-conditional | 1 | 1 |
 | on-device | 63 | 39 |
 
@@ -828,6 +828,19 @@ Superseded builds, rolled-back experiments, diagnosis-only toggles, and units
 that were seen on the phone without a decision that they must be carried.
 `required` is false. `--list` shows them. The checker does not fail when they
 are absent.
+
+### `fp5-cameractrl`
+
+- **Name:** cameractrl overlay in the FP5 image
+- **Why:** Upstream only installs `cameractrl` when the mkosi profile is `device-sdm670` or `device-sdm845` (`phosh/mkosi.conf.d/qcom.conf`, bengalos-recipes !102). `device-fp5` includes `device-qcom` as a file include, not as an active profile, so FP5 images never had the Snapshot focus/exposure overlay. Kristian asked to add it (t1196u, 1 Dec 2026).
+- **Branch / commit:** `feat/fp5-cameractrl` (merged to `main`)
+- **Where:** `image/device-fp5/mkosi.conf` `Packages=` and `usr/bin/cameractrl` in the sc7280 usr image. mkosi pulls `libgtk4-layer-shell0` from forky.
+- **Upstreamable:** later. When a `device-fp5` or `device-sc7280` profile is offered upstream, add it to the Match in `qcom.conf`. Until then the package stays in the local `device-fp5` list.
+- **Scope:** image (profiles: feed, daily)
+- **Required:** no, until the first image that contains it is installed (the lab phone on 0.26.1127.2 does not have it). Making it required for `--online` now would fail `fp5-health` every day until Saturday's image is on the phone.
+- **Phone 2026-11-26:** missing (and still missing on 1 Dec 2026)
+- **Check:** `usr/bin/cameractrl` is an executable, used with `--tree` of a usr image. Not a fail-closed `--online` or `--sysext-dir` gate.
+- **Note:** `feed/carried-fixes/tests/run.sh` fails if `image/device-fp5/mkosi.conf` drops the `cameractrl` package line. `feed/sc7280/stage-release.sh` fails when `--usr-tree` is set and that binary is missing from the new usr. Promote this item to required after that image is installed.
 
 ### `call-mic-v3-helpers`
 

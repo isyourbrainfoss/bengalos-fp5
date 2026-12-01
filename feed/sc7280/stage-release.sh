@@ -134,6 +134,13 @@ if [ -n "$USR_TREE" ]; then
     --profile daily --uki "$UKI" --only fp5-pstore-ramoops-image \
     | tee "$OUT/carried-fixes-usr-tree.log" \
     || fail "carried-fixes usr-tree/UKI gate failed"
+  # device-fp5 Packages=cameractrl (feat/fp5-cameractrl). The manifest item is
+  # not required for --online yet, so this is the fail-closed publish gate.
+  if [ -x "$USR_TREE/usr/bin/cameractrl" ] || [ -x "$USR_TREE/bin/cameractrl" ]; then
+    echo "cameractrl: present in usr tree"
+  else
+    fail "usr tree is missing cameractrl (image/device-fp5 Packages=)"
+  fi
 fi
 
 echo "== reviewed-carry allowlist test"
