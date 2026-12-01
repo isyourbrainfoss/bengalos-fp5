@@ -806,3 +806,30 @@ Etter gårsdagens transport-retry kunne utgående taleoppringing fra Tesla gi d�
 **Tilbake:** `sh ~/fp5-xfer-hfp-uplink/rollback.sh` (eller `sh ~/.local/share/fp5-hfp-staging-speaker-floor/rollback-uplink-mic-floor.sh`). Restarter bare broen, rører ikke oot-filer.
 
 **Etter omstart, test i bilen:** utgående taleoppringing begge veier (særlig at motparten hører deg i bilmikrofonen); A2DP-musikk tilbake etter samtalen.
+
+## 2026-12-01 17:37 — Minnebeskyttelse, fryselogger og dokk 1080p (Kristians «Ja, legg inn alle fem» 17:27)
+
+**Hvorfor:** Frysen 1.12 16:11 (logger `/tmp/freeze-20261201-1622` på telefonen): phoc fikk ~13 800 `Atomic commit failed: Device or resource busy` på ett minutt (normalt under 20/min), mens phosh lå med ~600 MB i zram. BengalOS setter `vm.swappiness=133` og zram0 til 2× RAM uten tak (14,3 GB på 7,3 GB RAM). Ringe- og bilstakken (imsd, PipeWire, WirePlumber, feedbackd/callaudiod, HFP-broen) var også delvis swappet ut, jf. risikoanalysen `/workspace/fp5-call-risk-analysis/NOTES.md`.
+
+**Install på lab-FP5 17:37:00–04 (Europe/Oslo)** via `run0` (fp5ops) med `~/fp5-memprot-freeze-20261201/install.sh`. Bare `sysctl -w`, `daemon-reload` (system og bruker) og start av den nye loggeren. Ingenting av greetd/phoc/dbus/MM/NM/PipeWire/WirePlumber/feedbackd/callaudiod/imsd/bluetooth/waydroid er restartet. Ingen omstart, ingen sysext refresh. Kopi av pakken: `/workspace/fp5-memprot-freeze-20261201/` (boksen).
+
+1. **Minnebeskyttelse** (cgroup v2 `memory_recursiveprot`, slått på live av `daemon-reload` og kontrollert i `memory.min`/`memory.low`). Alle filer heter `60-fp5-memprot.conf`:
+   - System `/etc/systemd/system/<unit>.d/`: `user.slice` og `user-60434.slice` Min 288M/Low 1664M, `user@60434.service` 192M/1408M, `session-.scope` (phoc i innloggingsøkten) 96M/256M, `system.slice` 32M/192M, `fp5-ims.service` (imsd, imsd-ofonod) 32M/64M, `ModemManager` Low 32M, `waydroid-bt-host` Low 32M (bare cgroup-drop-in, koden røres ikke), `fp5-ims-grant-wake` Low 24M, `bluetooth` Low 16M.
+   - Bruker `~/.config/systemd/user/<unit>.d/`: `session.slice` 192M/1152M, `mobi.phosh.Shell` 192M/768M, `pipewire` 32M, `pipewire-pulse` 48M, `filter-chain` 16M, `wireplumber` 64M, `dbus.service` 128M (der feedbackd og callaudiod kjører), `mobi.phosh.OSK` 64M, `app.slice` 256M, `fp5-hfp-modem-bridge` 64M, `calls-daemon` (gnome-calls, ringing) 128M, `fp5-call-mic-early` 16M.
+   - Totalt beskyttet ca. 1,9 GB av 7,3 GB. Bare phosh, phoc, user-kjeden og fp5-ims har `MemoryMin` (hard grense). Resten er `MemoryLow` (myk). systemd-oomd er ikke endret.
+2. **Swappiness:** `/etc/sysctl.d/90-fp5-swappiness.conf` `vm.swappiness = 70`, aktivt live (133 → 70). Filen heter `90-*` fordi den må sortere etter `/usr/lib/sysctl.d/80-bengalos.conf`. sha256 `fea01ff303c8a7178c628b01af1d3afad33d3b4b53c7ce65bb33645986d2b9d3`.
+3. **zram-tak:** `/etc/systemd/zram-generator.conf.d/zz-fp5-zram-cap.conf` med `zram-fraction = 1.0`, `max-zram-size = 8192` og `zram-size = min(ram, 8192)`. Filen må hete `zz-*` for å sortere etter `bengalos.conf`, og de gamle nøklene må også overstyres. Testet med `ZRAM_GENERATOR_ROOT`: 7324 MB i stedet for 14648 MB. **Virker først etter omstart.** sha256 `3ee6a1a929fa52ec6c187000154c9f7396c38b2e94ea741b49a32bc5c5af0e43`.
+4. **Fryselogger:** `fp5-freeze-logger.service` (system, root, enabled, kjører fra 17:37:04, ~14 MB RSS, ~0,2 % CPU). Skript `/var/lib/fp5-freeze-logger/fp5-freeze-logger.py` sha256 `57b5c35475203f5cc2d2a18c5177c8145e8fafb10548c8b1aa7bdf9a1a1e6b79`, unit sha256 `c93e31c1fd109f6199938845c0f829976fa3d24f0f4df8cfaec243d3c8f3450e`.
+   - Utløsere: PSI-trigger memory full ≥300 ms/2 s og io full ≥500 ms/2 s (bekreftet mot `total`-tellerne), ≥30 phoc-`Atomic commit failed` på 10 s, phoc i D-tilstand i 3 s, eller at sløyfa våkner ≥4 s for sent (CLOCK_MONOTONIC, teller ikke dvale).
+   - Øyeblikksbildet tar PSI, meminfo, swaps, zramctl, vmstat, nøkkel-cgroups, phoc-status/wchan/stack, top og phoc- og kjernejournal for de siste 180 s. Journaldelene er redigert med standard-sed, og gps-inject/geoclue/gnome-calls/wpa_supplicant er filtrert bort.
+   - Lagres som gzip i `/var/log/fp5-freeze/`, maks ett bilde per 60 s, tak 50 MB (eldste slettes).
+   - Passiv: ingen kill, restart, watchdog eller panic. Hardening: `ProtectSystem=strict`, `ProtectHome`, `MemoryMax=96M`, `CPUQuota=20%`. Testbilde 17:37:53 OK.
+5. **Dokk:** `/etc/phosh/phoc.ini` = stock `/usr/share/phosh/phoc.ini` + `[output:DP-1] mode = 1920x1080@60Hz`. Avvik fra planen: ikke `~/.config/phosh/phoc.ini`, fordi `phosh-session` bare leser `/etc/phosh/phoc.ini` og ellers bruker `-C /usr/share/phosh/phoc.ini`. Suffikset `Hz` er påkrevd: phoc 0.59 `settings.c` har `g_assert (strcmp ("Hz", end) == 0)`, så `@60` alene ville krasjet phoc ved oppstart. Kontrollert med headless phoc (pixman): `Parsed mode 1920x1080@60.000000 for output DP-1`, ingen assert. **Virker ved neste phoc-start/omstart.** sha256 `9f9c29a0242fa4b9ffa2f4021d4b4e3fa254f3d77c3812b9ec0e9f6393db5c54`.
+
+**Backup og manifest:** `/var/lib/fp5-backup/memprot-freeze-20261201/` (`manifest.txt`; alle målfilene var nye, ingen erstattet).
+
+**Tilbake:** `run0 /var/lib/fp5-backup/memprot-freeze-20261201/rollback.sh`. Den stopper og disabler loggeren, fjerner filene i manifestet, setter swappiness tilbake til 133 og kjører `daemon-reload` for system og bruker. `/var/log/fp5-freeze` blir liggende. zram og phoc.ini går helt tilbake ved neste omstart.
+
+**Merk:** SSH-aliaset `fp5`/`fp5ops` på desk peker på en gammel IP. Telefonen hadde fått ny Wi-Fi-adresse, så installasjonen gikk med midlertidig `HostName` og `HostKeyAlias` (vertsnøkkelen er sjekket mot den kjente). `~/.ssh/config` er ikke endret.
+
+**Etter omstart, sjekk:** `zramctl` (~7,2G), `cat /proc/sys/vm/swappiness` (70), `cat /sys/fs/cgroup/user.slice/user-60434.slice/session-c*.scope/memory.low`, `systemctl status fp5-freeze-logger`, og at dokken gir 1080p.
