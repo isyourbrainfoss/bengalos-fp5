@@ -792,3 +792,17 @@ Snapshot 51.0-2 har ingen gsettings-nøkkel for lagringsmappe (oppstrøms issue 
 **Sjekk (ingen bilder tatt):** `desktop-file-validate` ok; Gio lister handlingen `jobbilde` med navnet «Jobbilde»; `--dry-run` gir Pictures/Videos `~/Pictures/Jobb`. Kort oppstart 16:24:01 (Europe/Oslo): prosessen hadde `FP5_WORK_CAMERA=1` og midlertidig `XDG_CONFIG_HOME` med riktig `user-dirs.dirs`; `gapplication quit` lukket den med en gang; ingen midlertidige mapper igjen; `~/Pictures/Camera` urørt; ekte `user-dirs.dirs` fortsatt `$HOME/Pictures`.
 
 **Tilbake:** `sh ~/.local/state/fp5-work-camera/backup-20261201T162331/rollback.sh` (fjerner bare overstyringen og wrapperen; bilder i `~/Pictures/Jobb` blir liggende).
+
+## 2026-12-01 17:28 — HFP-opplenkning: mic-gulv etter transport-retry (Kristians «Ja, legg inn alle fem» 17:27)
+
+Etter gårsdagens transport-retry kunne utgående taleoppringing fra Tesla gi dødt opplenk (motparten hørte ingenting) mens nedlenk virket. 1.12 16:46 (Europe/Oslo): broen satte bilmikrofonen fra 0 % til 100 % ved start, men behandlet SUSPENDED SCO-noder som feil, bouncede profilen, WirePlumber satte `handsfree-input` tilbake til 0, og volume-watch startet aldri fordi `ready` ikke ble satt. Samme mønster 08:12 (mobilsvar i bilhøyttalerne; mic ikke testet).
+
+**Repo:** gren `fix/hfp-uplink-mic-floor` `5624e86` fra `fix/hfp-transport-retry`. Beholder retry/CVSD, men: (1) eksisterende SCO/loopback som bare er `suspended` godtas; profilen bounce bare ved hard node-feil eller ekte `Failure in Bluetooth audio transport` etter at nodene har vært `running`; (2) mic- og høyttalergulv settes på nytt etter hver retry/CVSD; (3) stream-/volum-watch starter når bilen allerede er standard sink+source, også om `ready` aldri ble satt. 72 unit-tester OK (`run-tests.sh`; guard PASS; install/harness SKIP som før).
+
+**Install på lab-FP5 17:28:14–19 (Europe/Oslo), bare bruker fp5, ingen `run0`, ingen omstart av telefonen, ingen andre lydtjenester:** `sh ~/fp5-xfer-hfp-uplink/install.sh`. Før install: ingen aktiv samtale (oFono GetCalls tom, ModemManager Voice `ao 0`, ingen `fp5-hfp-audio.json`); staged modul var `3ffab64daba38c6f58add2bddc734df0eb455ac11ddaeea4a6cdabef9a7ce18a` (transport-retry). Backup `~/.local/state/fp5-hfp-uplink-mic-floor/backup-20261201T172814/`. Ny staged `fp5_hfp_audio.py` sha256 `5a7e8fffa6a97c458429ec600b5264438209925c18c9551ce2533947bc0eb440`. Bare `fp5-hfp-modem-bridge` restartet (PID 1153969 fra 17:28:15). PipeWire og WirePlumber urørt (oppe siden 30.11 08:29 / 18:04).
+
+**Etterkontroll:** pyc kompilert 17:28:16 fra den nye filen. Journal: `ready on io.github.isyourbrainfoss.Fp5HfpModem`, `imsd-ofonod appeared`, ingen err-linjer. System-bussen eier navnet `io.github.isyourbrainfoss.Fp5HfpModem` (PID 1153969). Ingen omstart av telefonen (Kristian starter på nytt når alle fem er inne).
+
+**Tilbake:** `sh ~/fp5-xfer-hfp-uplink/rollback.sh` (eller `sh ~/.local/share/fp5-hfp-staging-speaker-floor/rollback-uplink-mic-floor.sh`). Restarter bare broen, rører ikke oot-filer.
+
+**Etter omstart, test i bilen:** utgående taleoppringing begge veier (særlig at motparten hører deg i bilmikrofonen); A2DP-musikk tilbake etter samtalen.
