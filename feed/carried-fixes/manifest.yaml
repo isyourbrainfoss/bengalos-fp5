@@ -1398,9 +1398,8 @@ items:
     upstreamable_reason: "Local phone health timer. Not an upstream behaviour."
     scope: on-device
     required: true
-    status_on_phone_20261126: missing
     status_on_phone_20261130: present
-    note: "Installed 30 Nov 2026 20:00:05 Europe/Oslo (user-only). Backup ~/.local/state/fp5-health/backup-20261130T200005/. --online requires the unit. sysext-dir and profile feed skip on-device items, including this one."
+    note: "Installed 30 Nov 2026 20:00:05 Europe/Oslo (user-only). Missing on the 26 Nov snapshot. Backup ~/.local/state/fp5-health/backup-20261130T200005/. --online requires the unit. sysext-dir and profile feed skip on-device items, including this one."
     checks:
       - kind: exists
         path: "${HOME}/.local/bin/fp5-health"
