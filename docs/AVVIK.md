@@ -874,3 +874,30 @@ Etter gårsdagens transport-retry kunne utgående taleoppringing fra Tesla gi d�
 **Tilbake:** `run0 /var/lib/fp5-backup/freeze-gpu-20261201T205036/rollback.sh` (gammelt skript og unit tilbake, bare loggeren restartes, `/var/log/fp5-freeze` blir liggende).
 
 **Merk:** Cgroupen til loggeren når `MemoryMax=96M` (anon ~10 MB, resten filcache, `memory.events max` ~2400), det samme som før denne endringen. Ikke ført opp på carried-fixes-lista: dette er diagnoseverktøy for denne telefonen, ikke en BengalOS-fiks (kan føres som valgfri/for-review hvis Kristian vil).
+
+## 2026-12-01 22:31 — s2idle-brødsmuler og kmsg-følger (Kristians «ja legg til» t1234u)
+
+**Hvorfor:** Telefonen døde i s2idle 1.12 21:22:31 (Europe/Oslo): siste journal-linje var `PM: suspend entry (s2idle)`, ingen GPU-feil, batteri 88 % / nå 80–82 %, ingen lader, pstore tom. Den eksisterende `fp5-suspend-guard` skrev allerede `last-pre.txt` (audio=idle, ingen aktiv wakeup-source), men ingenting fanget kjernelinjene mellom hook og frysing av brukerrommet, og journald er allerede offlinet da.
+
+**Hva (kun diagnose, ingen endring av dvaleoppførsel):**
+- Hook `/etc/systemd/system-sleep/fp5-suspend-crumbs` sha256 `2fc8cb7812b95118939cb3dd11bb82d79823b50a85cfe5025e71a00faf4b39d1`. Kjører `pre`/`post` fra systemd-sleep, etter sleep.target (etter den eksisterende vakten), og må gå raskt ut.
+- `pre`: skriver `/var/lib/fp5-suspend-crumbs/current-pre.txt` og en linje i `history.log` (tid, kort boot-id, batteri %, usb/wls online, noen temperaturer, pm-flagg, suspend_stats, uptime) pluss siste 80 vertslinjer fra dmesg (redigert med standard-sed; Waydroid-gjestens init-støy og gps-inject/geoclue/gnome-calls/wpa_supplicant er filtrert). Deretter `sync`. Starter så `fp5-kmsg-follow.py`.
+- Følger `/var/lib/fp5-suspend-crumbs/fp5-kmsg-follow.py` sha256 `bff16216db7ff5a653fca1d24e6dd38abbad5e2e96675f5df00af9370a39c414`: leser `/dev/kmsg` blokkerende (ingen poll-timeout, ingen wakelock), redigerer, skriver én linje og `fsync`. Testet 22:32: tilstand `S`, wchan `devkmsg_read`; en falsk kmsg-linje ble skrevet til fila. Stoppes i `post`.
+- `post`: skriver `current-post.txt` og history, stopper følgeren, arkiverer `kmsg-live.log` som `kmsg-<tid>-ok.log`.
+- Tak 5 MB for katalogen (eldste `kmsg-*.log` slettes).
+- `/etc/tmpfiles.d/fp5-pm-debug-messages.conf` sha256 `76aa1372a9f6b0c87b6777e0220f35c6778463d9507506696b475e3830e6c28a` og live `echo 1 > /sys/power/pm_debug_messages` (var 0). Bare mer printk fra PM-kjernen, ingen policy-endring. `pm_print_times` var allerede 1 (urørt). `mem_sleep` er fortsatt `[s2idle]`, `console_suspend=Y`. Ingen kjerne-, cmdline-, pstore-, watchdog- eller panic-endring.
+- Pakke: `/workspace/fp5-suspend-crumbs-20261201/` (boksen). Den eksisterende `fp5-suspend-guard` og `fp5-bt-resume-recovery` er ikke endret.
+
+**Begrensning (viktig):** Kjernen fryser alt brukerrom ved `Freezing user space processes`, før enhetene settes i dvale. Følgeren kan derfor ikke fange «siste enhet i dvale» hvis telefonen dør inne i s2idle etter frysing. Den fanger vinduet fra hook til frysing (og, ved vellykket oppvåkning, de første resume-linjene). Å skille «død under frysing» fra «død i device-suspend» eller «død i idle» krever fortsatt pstore/konsoll, som ikke er i denne oppgaven.
+
+**Install:** 22:31:55 via `run0 /home/fp5/fp5-suspend-crumbs-20261201/install.sh` (fp5ops). Ingen omstart, ingen sysext refresh, ingen tjenester restartet. Hooken ble oppdatert 22:32:45 med et strammere dmesg-filter (samme backup-katalog). **Test:** hook `pre`/`post` uten ekte dvale (to runder). Følgeren sov på kmsg, selvtesten ble skrevet, `post` stoppet den, `susp_ok` ble 0 (ingen ekte dvale). `mem_sleep` og `console_suspend` uendret. Jeg tvang ikke frem en dvale, så wakeup_sources etter en ekte syklus er ikke sjekket.
+
+**Etter install, lesende sjekk:** `fp5-ims`, `fp5-freeze-logger`, `ModemManager` og `greetd` er `active`. Modem: connected, på, LTE+5GNR, signal 65 %, registrert home. `fp5-ims` kjørte en vanlig transaksjon (`transaction-running`).
+
+**Backup:** `/var/lib/fp5-backup/suspend-crumbs-20261201T223155/` (`manifest.txt`, `rollback.sh`, `sha256-after.txt`). Alle målfilene var nye.
+
+**Tilbake:** `run0 /var/lib/fp5-backup/suspend-crumbs-20261201T223155/rollback.sh`. Setter `pm_debug_messages` tilbake til 0, fjerner hook, tmpfiles og følger-skriptet, stopper en ev. følger. Data i `/var/lib/fp5-suspend-crumbs` blir liggende.
+
+**Etter neste død, les:** `current-pre.txt` og siste `pre` uten `post` i `history.log`. Hvis `kmsg-live.log` (eller en `kmsg-*-orphaned.log`) finnes, er det siste som ble fsync-et før frysing/død. Les også den eksisterende vakten: `/var/lib/fp5-suspend-guard/last-pre.txt` og `history.log`.
+
+**Merk:** Ikke ført på carried-fixes-lista (diagnoseverktøy for denne telefonen). Historikk-linjene 22:32:09 og 22:32:45 er hook-tester, ikke ekte dvale.
