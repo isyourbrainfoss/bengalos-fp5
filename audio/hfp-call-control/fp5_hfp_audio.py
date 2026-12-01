@@ -54,11 +54,18 @@
 # logged success when the car was the default sink/source, but WirePlumber
 # then raised "Failure in Bluetooth audio transport" and the SCO nodes went
 # to error (~1 s later). Before switching, pause playing MPRIS players
-# (Pause only, never Stop or resume). After headset-head-unit, wait up to
-# 3 s for the nodes to be running and not in error; names alone are not
-# success. On transport failure or node error: retry headset-head-unit once
-# (bounce via off), then fall back to headset-head-unit-cvsd, and re-point
-# pw-play/pw-record each time. Call end still restores a2dp-sink.
+# (Pause only, never Stop or resume). After headset-head-unit, existing SCO
+# sink and loopback source that are only suspended (typical before
+# pw-play/pw-record exist) are usable; names plus "not in error" are enough
+# to set the defaults. Bounce the profile only on a hard node error, or on a
+# real "Failure in Bluetooth audio transport" after the nodes were running.
+# Then retry headset-head-unit once (bounce via off), then fall back to
+# headset-head-unit-cvsd, re-apply the mic and speaker floors, and re-point
+# pw-play/pw-record each time. The stream/volume watch starts whenever the
+# car is already the default sink+source, even if ready never flipped
+# (Tesla voice-dial 2026-12-01 16:46: uplink silent after a bounce reset
+# handsfree-input to 0 and the watch never started). Call end still
+# restores a2dp-sink.
 #
 # Speaker floor (Tesla call 2026-11-27 16:26: incoming VoLTE, mSBC, audio
 # both ways but very low even at max car volume). Same class of bug as the
@@ -258,14 +265,28 @@ def node_has_error(item):
 
 
 def node_is_running(item):
-    """Running or idle is usable. Missing state (tests / older pactl) counts as
-    present. Suspended or error is not success."""
+    """True if the node is actively running or idle (transport up). Missing
+    state (tests / older pactl) counts as present. Suspended is not running."""
     if not item:
         return False
     st = node_state(item)
     if not st:
         return True
     return st in ("running", "idle")
+
+
+def node_is_usable(item):
+    """Present and not in error. Suspended is usable before media links:
+    SCO nodes often stay suspended until pw-play/pw-record exist (car
+    voice-dial 2026-12-01 16:46)."""
+    if not item:
+        return False
+    if node_has_error(item):
+        return False
+    st = node_state(item)
+    if not st:
+        return True
+    return st in ("running", "idle", "suspended")
 
 
 _MPRIS_SKIP = ("gnome-calls", "callaudio", "feedbackd", "org.mpris.MediaPlayer2.Player")
@@ -384,6 +405,7 @@ class AudioRouter:
         self.t_attempt_wall = 0.0
         self.running_since = None
         self.repointed_attempt = -1
+        self.saw_running = False  # True once SCO nodes have been running/idle this attempt
 
     # ---- state file ----
     def _load(self):
@@ -504,9 +526,9 @@ class AudioRouter:
             if self.ready:
                 self._start_watch()
             elif not self.engaging:
-                self._start_engage(ENGAGE_TIMEOUT_MS, lambda ok: ok and self._start_watch())
+                self._start_engage(ENGAGE_TIMEOUT_MS, self._watch_if_possible)
             else:
-                self.after_engage = lambda ok: ok and self._start_watch()
+                self.after_engage = self._watch_if_possible
         elif not live and was:
             self._end()
 
@@ -536,6 +558,7 @@ class AudioRouter:
         self.t_attempt = self.t_attempt_wall = 0.0
         self.running_since = None
         self.repointed_attempt = -1
+        self.saw_running = False
         self.restore()
 
     # ---- engage: profile + defaults, once ----
@@ -587,6 +610,7 @@ class AudioRouter:
             self.attempt = 0
             self.running_since = None
             self.repointed_attempt = -1
+            self.saw_running = False
             self._pause_a2dp_once()
         card = st["card"]
         if not any(c[0] == card for c in cards):
@@ -606,6 +630,8 @@ class AudioRouter:
             return False
         sink = car_sco_sink(card, cidx, self.p.json("sinks"))
         src = car_source(card, cidx, self.p.json("sources"))
+        if node_is_running(sink) and node_is_running(src):
+            self.saw_running = True
         hard = self._transport_hard_fail(sink, src)
         if sink and src and not hard:
             if self.p.get("sink") != sink["name"]:
@@ -616,16 +642,19 @@ class AudioRouter:
                 self.p.set("set-default-source", src["name"])
             if src.get("mute"):
                 self.p.set("set-source-mute", src["name"], "0")
-            self._mic_floor(src, "start")
-            self._speaker_floor(sink, "start")
+            why = "start" if self.attempt == 0 else ("fallback" if self.attempt >= 2 else "retry")
+            self._mic_floor(src, why)
+            self._speaker_floor(sink, why)
             if self.attempt != self.repointed_attempt:
                 self._repoint_call_streams(card, cidx)
                 self.repointed_attempt = self.attempt
-        ok = bool(sink and src and not hard and node_is_running(sink) and node_is_running(src))
+        # Suspended nodes are usable (media has not linked yet). Do not bounce
+        # just because they are not running; only a hard error or a real
+        # transport failure after they were running is a retry/fallback.
+        ok = bool(sink and src and not hard and node_is_usable(sink) and node_is_usable(src))
         if not ok:
             self.running_since = None
-            elapsed_ms = (self.clock() - (self.t_attempt or self.clock())) * 1000
-            if hard or elapsed_ms >= TRANSPORT_WAIT_MS:
+            if hard:
                 if not self._advance_attempt(card, wanted):
                     return False
             return False
@@ -662,8 +691,13 @@ class AudioRouter:
             self.log("call: MPRIS pause failed: %s" % type(e).__name__)
 
     def _transport_hard_fail(self, sink, src):
+        """Hard fail: the node is in error, or WirePlumber logged a transport
+        failure after the SCO nodes were running. A transport-failure line
+        before that (or while nodes are only suspended) is not a bounce."""
         if node_has_error(sink) or node_has_error(src):
             return True
+        if not self.saw_running:
+            return False
         fn = self.transport_fail_fn
         if not fn:
             return False
@@ -690,6 +724,9 @@ class AudioRouter:
         self.t_attempt_wall = time.time()
         self.running_since = None
         self.repointed_attempt = -1
+        self.saw_running = False
+        # Floors are re-applied on the next engage poll once the new nodes
+        # exist (_mic_floor / _speaker_floor with why="retry"/"fallback").
         return True
 
     def _repoint_call_streams(self, card, cidx):
@@ -776,6 +813,25 @@ class AudioRouter:
         if sink is not None:
             self._speaker_floor(sink, "during call")
         return not self.timers  # tests: one step; phone: until the call ends
+
+    def _car_defaults_on(self):
+        """True if the car SCO sink and loopback source are the current defaults."""
+        st = self._load()
+        if not st:
+            return False
+        card = st.get("card")
+        cidx = card_index(self.p.json("cards"), card)
+        sink = car_sco_sink(card, cidx, self.p.json("sinks"))
+        src = car_source(card, cidx, self.p.json("sources"))
+        if not sink or not src:
+            return False
+        return self.p.get("sink") == sink["name"] and self.p.get("source") == src["name"]
+
+    def _watch_if_possible(self, ok=False):
+        """Start the stream/volume watch when engage succeeded, or when the
+        car is already the default even if ready never flipped."""
+        if ok or self.ready or self._car_defaults_on():
+            self._start_watch()
 
     # ---- watch: where did imsd-media's streams land? one move at most ----
     def _start_watch(self):

@@ -28,11 +28,16 @@ class FakePactl:
     Indices: sinks speaker=1 car=2; sources mic=10 car loopback=11."""
     def __init__(self, profile="a2dp-sink", sink=SINK, source="alsa_input.mic", node_delay=0,
                  sco_ever=True, muted=True, mic_vol=65536, a2dp_vol=65536, hfp_spk_vol=65536,
-                 headset_error_remaining=0, hfp_error_all=False):
+                 headset_error_remaining=0, hfp_error_all=False, force_sco_state=None,
+                 reset_mic_on_profile=False):
         self.profile, self.default_sink, self.default_source = profile, sink, source
         self.headset_error_remaining = headset_error_remaining
         self.hfp_error_all = hfp_error_all
+        self.force_sco_state = force_sco_state
+        self.reset_mic_on_profile = reset_mic_on_profile
         self.sco_state = "RUNNING" if profile.startswith("headset") else "SUSPENDED"
+        if force_sco_state and profile.startswith("headset"):
+            self.sco_state = force_sco_state
         self.mic_vol = mic_vol       # loopback (= car HFP input route) volume, pactl units
         # A2DP (handsfree-output) and HFP (handsfree-hf-output) volumes are
         # stored separately, as WirePlumber routes on the shared sink node.
@@ -68,7 +73,7 @@ class FakePactl:
                     if not self.hfp_error_all and self.headset_error_remaining > 0:
                         self.headset_error_remaining -= 1
                 else:
-                    self.sco_state = "RUNNING"
+                    self.sco_state = self.force_sco_state or "RUNNING"
             self.wait -= 1
         if not self.profile.startswith("headset"):
             self.sco_up = False
@@ -140,6 +145,9 @@ class FakePactl:
             self.profile = a[2]
             self.sco_up = False
             self.wait = self.node_delay
+            # WirePlumber restores saved handsfree-input (often 0) on a new profile.
+            if self.reset_mic_on_profile:
+                self.mic_vol = 0
         elif a[0] == "set-default-sink":
             self.default_sink = a[1]
         elif a[0] == "set-default-source":
@@ -356,6 +364,75 @@ class AudioRouterTest(unittest.TestCase):
         self.r.prepare(lambda: None)
         self.assertTrue(any("retrying headset-head-unit" in m for m in self.logs), self.logs)
         self.assertTrue(self.r.ready)
+
+    # ---- 1.12 16:46: suspended SCO during prepare, bounce reset mic to 0 ----
+    def test_suspended_nodes_during_prepare_are_usable(self):
+        """SCO nodes exist but stay SUSPENDED until media starts. That is not
+        a reason to bounce the profile (Tesla voice-dial 2026-12-01 16:46)."""
+        self.p.force_sco_state = "SUSPENDED"
+        self.p.mic_vol = 0
+        self.r.prepare(lambda: None)
+        profiles = [c[2] for c in self.p.acts("set-card-profile")]
+        self.assertEqual(profiles, ["headset-head-unit"], profiles)
+        self.assertFalse(any("retrying" in m or "falling back" in m for m in self.logs), self.logs)
+        self.assertTrue(self.r.ready)
+        self.assertEqual((self.p.default_sink, self.p.default_source), (SINK, LOOP))
+        self.assertTrue(any("car mic volume 0% -> 100%" in m for m in self.logs), self.logs)
+        self.assertTrue(any("car is default sink+source" in m for m in self.logs), self.logs)
+        self.assertAlmostEqual(self.p.mic_vol, 65536, delta=1)
+
+    def test_profile_bounce_reapplies_mic_floor(self):
+        """A real transport failure after the nodes were running bounces the
+        profile; WirePlumber may restore handsfree-input to 0. The floor must
+        be applied again on the new nodes."""
+        self.p.mic_vol = 0
+        self.p.reset_mic_on_profile = True
+        self.r.prepare(lambda: None)
+        self.assertTrue(self.r.ready)
+        self.assertAlmostEqual(self.p.mic_vol, 65536, delta=1)
+        # Transport fails on the next poll, after the nodes have been running.
+        self.r.transport_fail_fn = lambda *_: True
+        self.assertFalse(self.r.engage())
+        self.assertTrue(any("retrying headset-head-unit" in m for m in self.logs), self.logs)
+        self.assertEqual(self.p.mic_vol, 0, "profile bounce restores the 0% route")
+        self.r.transport_fail_fn = lambda *_: False
+        ok = False
+        for _ in range(20):
+            if self.r.engage():
+                ok = True
+                break
+        self.assertTrue(ok, self.logs)
+        raises = [m for m in self.logs if "car mic volume 0% -> 100%" in m]
+        self.assertGreaterEqual(len(raises), 2, self.logs)
+        self.assertTrue(any("(retry)" in m or "(fallback)" in m for m in raises), raises)
+        self.assertAlmostEqual(self.p.mic_vol, 65536, delta=1)
+        self.assertNotEqual(self.p.profile, "off")
+
+    def test_watch_starts_when_engage_times_out_with_car_defaults(self):
+        """Engage can time out so ready never flips, but the car is already
+        the default sink+source. The stream/volume watch must still start
+        (otherwise a mid-call mic drop to 0 stays silent)."""
+        self.p.mic_vol = 0
+        real = self.r.engage
+
+        def never_ready():
+            real()
+            self.r.ready = False
+            return False
+
+        self.r.engage = never_ready
+        self.r.prepare(lambda: None)
+        self.assertFalse(self.r.ready)
+        self.assertEqual((self.p.default_sink, self.p.default_source), (SINK, LOOP))
+        self.r.calls_changed(1)
+        self.assertTrue(self.r.mic_guarding, "mic/speaker guard must start even if ready is false")
+        self.p.spawn()
+        self.r._watch_step()
+        self.assertTrue(any("is on car" in m for m in self.logs), self.logs)
+        self.p.mic_vol = 0
+        self.r._mic_guard_step()
+        self.assertTrue(any("during call" in m for m in self.logs), self.logs)
+        self.assertAlmostEqual(self.p.mic_vol, 65536, delta=1)
 
     # ---- phone-dialled / incoming: engage at once on the first live call ----
 
