@@ -127,6 +127,22 @@ class CallHealthTest(unittest.TestCase):
         self.assertEqual(CH.probe_wp_state()[0], False)
 
 
+class OverlayProbeTest(unittest.TestCase):
+    def test_replaced_overlay_still_counts(self):
+        d = tempfile.mkdtemp()
+        maps = Path(d) / "maps"
+        maps.write_text("7f0000-7f1000 r-xp 0 b3:1 12 /var/lib/fp5-oot/spa-hfp/spa-0.2/bluez5/libspa-bluez5.so (deleted)\n")
+        real_run, real_path = CH.run, CH.Path
+        CH.run = lambda argv, timeout=8: (0, "77\n")
+        CH.Path = lambda p: maps if p == "/proc/77/maps" else real_path(p)
+        try:
+            self.assertEqual(CH.probe_overlay(), "overlay")
+            maps.write_text("7f0000-7f1000 r-xp 0 b3:1 12 /usr/lib/aarch64-linux-gnu/spa-0.2/bluez5/libspa-bluez5.so\n")
+            self.assertEqual(CH.probe_overlay(), "system")
+        finally:
+            CH.run, CH.Path = real_run, real_path
+
+
 class QuietHoursTest(unittest.TestCase):
     def go(self, hour, cur):
         sets, logs = [], []

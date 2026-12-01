@@ -105,7 +105,10 @@ def probe_overlay():
         maps = Path("/proc/%s/maps" % pid).read_text()
     except OSError:
         return None
-    libs = {l.split()[-1] for l in maps.splitlines() if l.endswith("libspa-bluez5.so")}
+    # " (deleted)": the overlay file was replaced (atomic rename) after
+    # WirePlumber started; it still runs the patched copy it mapped then.
+    libs = {l.replace(" (deleted)", "").split()[-1] for l in maps.splitlines()
+            if l.replace(" (deleted)", "").endswith("libspa-bluez5.so")}
     if any(p.startswith(OVERLAY_DIR) for p in libs):
         return "overlay"
     return "system" if libs else "none"
