@@ -575,7 +575,7 @@ items:
         state: active-or-wanted
 
   - id: car-mpris-guard
-    name: "Car media guard v2.2"
+    name: "Car media guard v2.3"
     why: "After a call or the car mic button the A2DP volume sticks at 0 and AVRCP stops controlling Podcasts."
     branch: "fix/car-guard-disconnect"
     commit: "597f0ee"
@@ -585,11 +585,12 @@ items:
     scope: on-device
     required: true
     status_on_phone_20261126: present
+    note: "v2.3 (1 Dec 2026, bengalos-fp5 fix/call-risk-hardening, call-risk item 7): learned and restored A2DP volume capped at 60%. The running process keeps v2.2 until its next start (reboot); the file check passes as soon as it is installed."
     checks:
       - kind: exists
         path: "${HOME}/.local/bin/fp5-car-mpris-guard"
         executable: true
-        last_known_sha256_prefix: "1d1ca47e"
+        last_known_sha256_prefix: "993f238d"
       - kind: unit
         name: fp5-car-mpris-guard.service
         user: true
@@ -613,6 +614,18 @@ items:
         state: enabled
       - kind: unit
         name: fp5-quiet-hours-off.timer
+        user: true
+        state: enabled
+      - kind: text
+        path: "${HOME}/.config/systemd/user/fp5-quiet-hours-off.timer.d/50-fp5-persistent.conf"
+        contains:
+          - "Persistent=true"
+      - kind: text
+        path: "${HOME}/.config/systemd/user/fp5-quiet-hours-off.service.d/50-fp5-window.conf"
+        contains:
+          - "fp5-quiet-hours-apply end"
+      - kind: unit
+        name: fp5-quiet-hours-login.service
         user: true
         state: enabled
 
@@ -1023,6 +1036,53 @@ items:
           - "TRANSPORT_WAIT_MS"
         last_known_sha256_prefix: "3ffab64d"
 
+  - id: call-risk-hardening
+    name: "Call-risk hardening (ring on phone, HFP after answer, CS speakerphone, car-lost handset, call-health)"
+    why: "1 Dec 2026 risk analysis of calls with the Tesla: ringtone into a fresh SCO sink, CS calls routed to a silent car, no fallback when the car link drops mid-call, steering-wheel volume overridden, wrong HFP device with headphones, CHLD=0 ending the active call, silent profile after missed 07:00, SIM lock / VoLTE loss unnoticed."
+    branch: "fix/call-risk-hardening"
+    commit: "5baddc3b"
+    where: "${HOME}/.local/share/fp5-hfp-staging-speaker-floor/{fp5-hfp-modem-bridge,fp5_hfp_audio.py}; ${HOME}/.local/share/wireplumber/scripts/fp5/ring-to-speaker.lua + wireplumber.conf.d/62-fp5-ring-to-speaker.conf; ${HOME}/.local/bin/fp5-call-health, fp5-resume-check; user units fp5-call-health.timer, fp5-resume-check.service"
+    upstreamable: no
+    upstreamable_reason: "Local Tesla/imsd call behaviour and phone health checks."
+    scope: on-device
+    required: true
+    status_on_phone_20261201: present
+    note: "Installed 1 Dec 2026 (Europe/Oslo) with audio/call-risk-install/install.sh. Bridge restarted (idle). The WirePlumber hook loads at the next WirePlumber start (reboot). Rollback: sh ~/.local/state/fp5-call-risk/backup-<ts>/rollback.sh."
+    checks:
+      - kind: text
+        path: "${HOME}/.local/share/fp5-hfp-staging-speaker-floor/fp5-hfp-modem-bridge"
+        contains:
+          - "def car_audio_wanted"
+          - "cs_calls_changed"
+        last_known_sha256_prefix: "a3722a5b"
+      - kind: text
+        path: "${HOME}/.local/share/fp5-hfp-staging-speaker-floor/fp5_hfp_audio.py"
+        contains:
+          - "POLL_EVENT_MS"
+          - "def pick_car"
+          - "def _car_lost"
+        last_known_sha256_prefix: "82127c84"
+      - kind: text
+        path: "${HOME}/.local/share/wireplumber/scripts/fp5/ring-to-speaker.lua"
+        contains:
+          - "fp5/ring-to-speaker"
+      - kind: text
+        path: "${HOME}/.config/wireplumber/wireplumber.conf.d/62-fp5-ring-to-speaker.conf"
+        contains:
+          - "custom.fp5-ring-to-speaker = optional"
+      - kind: exists
+        path: "${HOME}/.local/bin/fp5-call-health"
+        executable: true
+        last_known_sha256_prefix: "5823e34d"
+      - kind: unit
+        name: fp5-call-health.timer
+        user: true
+        state: enabled
+      - kind: unit
+        name: fp5-resume-check.service
+        user: true
+        state: enabled
+
   - id: earpiece-route-ramp
     name: "Earpiece amp lowered while hostless voice FE opens"
     why: "On the 30 Nov 14:49 handset call, dummystreamhack opened hw:F5,7 into an unmuted earpiece. VoiceMMode1 is hostless ALSA, so the PipeWire sink mute would miss the burst."
@@ -1057,7 +1117,7 @@ items:
     scope: on-device
     required: true
     status_on_phone_20261130: present
-    note: "Installed 30 Nov 2026 18:04 on lab FP5. Version-tied to libspa-0.2-bluetooth 1.6.11-2 (system plugin sha256 fb77317b…). A newer PipeWire/spa package, a disabled overlay, or a stock.sha256 that no longer matches must fail this check until the plugin is rebuilt and the hashes here and in stock.sha256 are updated together. Rollback: run0 sh /var/lib/fp5-backup/spa-hfp-1611-20261130T180401/rollback.sh (does not restart WirePlumber)."
+    note: "Installed 30 Nov 2026 18:04 on lab FP5. Version-tied to libspa-0.2-bluetooth 1.6.11-2 (system plugin sha256 fb77317b…). A newer PipeWire/spa package, a disabled overlay, or a stock.sha256 that no longer matches must fail this check until the plugin is rebuilt and the hashes here and in stock.sha256 are updated together. Rollback: run0 sh /var/lib/fp5-backup/spa-hfp-1611-20261130T180401/rollback.sh (does not restart WirePlumber). 1 Dec 2026: overlay rebuilt with 0003 (AT+CHLD=0 releases held/waiting calls only; bengalos-fp5 fix/call-risk-hardening), 11cc77b8… -> 5a889baf…, installed by atomic rename; WirePlumber maps it from the next start (reboot). Rollback of 0003: run0 --no-ask-password sh /var/lib/fp5-backup/spa-hfp-chld-<ts>/rollback.sh spa /var/lib/fp5-backup/spa-hfp-chld-<ts>."
     checks:
       - kind: exists
         path: /usr/lib/aarch64-linux-gnu/spa-0.2/bluez5/libspa-bluez5.so
@@ -1068,13 +1128,14 @@ items:
           - "fb77317b6a8e4d54185ee597c3e7c823fb48d8bddba3d3c1d413f017c3a62690"
       - kind: exists
         path: /var/lib/fp5-oot/spa-hfp/spa-0.2/bluez5/libspa-bluez5.so
-        sha256: 11cc77b8d756e47c28f856229ff5c60c6defe3f5e553caf9d1838bac162ed73d
+        sha256: 5a889baf795b1493cfacf54cacb151222306d5069a156ee85eed638223c9dd71
       - kind: bytes
         path: /var/lib/fp5-oot/spa-hfp/spa-0.2/bluez5/libspa-bluez5.so
         contains:
           - "bluez5.hfphsp-backend-native-modem-service"
           - "Using ModemManager-compatible service"
           - "fp5: car sent %s"
+          - "fp5: AT+CHLD=0: %s"
 
   - id: ringback
     name: "Local ringback tone"

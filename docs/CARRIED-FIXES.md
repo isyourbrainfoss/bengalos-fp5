@@ -243,7 +243,7 @@ files. Let sysupdate fetch the raws. This is a lesson, not a presence test.
 Hashes on on-device files are `last_known`. A mismatch prints `WARN` and does
 not fail, so a later 1.2.x imsd or a car-mpris-guard bump is not blocked. The
 old car-mpris-guard v2.1 prefix `30e09592` is not a gate. The current prefix is
-`1d1ca47e`.
+`993f238d` (v2.3, 1 Dec 2026; v2.2 was `1d1ca47e`).
 
 `/usr/lib/systemd/system/fp5-ims.service` was absent on the phone. The unit was
 still enabled. The check uses `systemctl is-enabled`, not that path.
@@ -515,6 +515,19 @@ is absent from the raw set.
 - **Check:** The staged module contains `headset-head-unit-cvsd` and `TRANSPORT_WAIT_MS`. sha256 prefix `3ffab64d` is last_known and only warns.
 - **Note:** Gates the staged module only. oot hashes were not changed.
 
+### `call-risk-hardening`
+
+- **Name:** Call-risk hardening (ring on phone, HFP after answer, CS speakerphone, car-lost handset, call-health)
+- **Why:** 1 Dec 2026 risk analysis of calls with the Tesla: ringtone into a fresh SCO sink, CS calls routed to a silent car, no fallback when the car link drops mid-call, steering-wheel volume overridden, wrong HFP device with headphones, `AT+CHLD=0` ending the active call, silent profile after a missed 07:00, SIM lock or VoLTE loss unnoticed.
+- **Branch / commit:** `fix/call-risk-hardening` `5baddc3b`
+- **Where:** staged bridge + `fp5_hfp_audio.py` in `${HOME}/.local/share/fp5-hfp-staging-speaker-floor/`; WirePlumber hook `${HOME}/.local/share/wireplumber/scripts/fp5/ring-to-speaker.lua` + `wireplumber.conf.d/62-fp5-ring-to-speaker.conf`; `${HOME}/.local/bin/fp5-call-health`, `fp5-resume-check`; user units `fp5-call-health.timer`, `fp5-resume-check.service`
+- **Upstreamable:** no. Local Tesla/imsd call behaviour and phone health checks.
+- **Scope:** on-device (checked by --online, and by --all-scopes)
+- **Required:** yes
+- **Phone 2026-12-01:** present
+- **Check:** (1) staged bridge contains `def car_audio_wanted` and `cs_calls_changed` (prefix `a3722a5b` last_known). (2) staged audio module contains `POLL_EVENT_MS`, `def pick_car`, `def _car_lost` (prefix `82127c84` last_known). (3) the Lua hook and (4) its conf.d file exist with the expected text. (5) `fp5-call-health` is executable (prefix `5823e34d` last_known). (6) `fp5-call-health.timer` and (7) `fp5-resume-check.service` are enabled.
+- **Note:** The WirePlumber hook is an optional feature and loads at the next WirePlumber start (reboot). Rollback: `sh ~/.local/state/fp5-call-risk/backup-<ts>/rollback.sh`.
+
 ### `earpiece-route-ramp`
 
 - **Name:** Earpiece amp lowered while hostless voice FE opens
@@ -538,8 +551,9 @@ is absent from the raw set.
 - **Scope:** on-device (checked by --online, and by --all-scopes)
 - **Required:** yes
 - **Phone 2026-11-30:** present (installed 18:04 Europe/Oslo)
-- **Check:** (1) System plugin `/usr/lib/aarch64-linux-gnu/spa-0.2/bluez5/libspa-bluez5.so` sha256 must be exactly `fb77317b6a8e4d54185ee597c3e7c823fb48d8bddba3d3c1d413f017c3a62690` (libspa-0.2-bluetooth 1.6.11-2). A newer spa package fails this check. (2) `/var/lib/fp5-oot/spa-hfp/stock.sha256` contains that same hash. (3) Overlay plugin sha256 must be exactly `11cc77b8d756e47c28f856229ff5c60c6defe3f5e553caf9d1838bac162ed73d`. (4) Overlay bytes contain `bluez5.hfphsp-backend-native-modem-service`, `Using ModemManager-compatible service`, and `fp5: car sent %s`.
+- **Check:** (1) System plugin `/usr/lib/aarch64-linux-gnu/spa-0.2/bluez5/libspa-bluez5.so` sha256 must be exactly `fb77317b6a8e4d54185ee597c3e7c823fb48d8bddba3d3c1d413f017c3a62690` (libspa-0.2-bluetooth 1.6.11-2). A newer spa package fails this check. (2) `/var/lib/fp5-oot/spa-hfp/stock.sha256` contains that same hash. (3) Overlay plugin sha256 must be exactly `5a889baf795b1493cfacf54cacb151222306d5069a156ee85eed638223c9dd71` (0001+0002+0003; the 30 Nov 0001+0002 build was `11cc77b8…`). (4) Overlay bytes contain `bluez5.hfphsp-backend-native-modem-service`, `Using ModemManager-compatible service`, `fp5: car sent %s` and `fp5: AT+CHLD=0: %s`.
 - **Note:** This is the version tie: if spa is upgraded and the patch is left disabled, the check fails until the plugin is rebuilt and both hashes are updated together. Rollback: `run0 sh /var/lib/fp5-backup/spa-hfp-1611-20261130T180401/rollback.sh` (does not restart WirePlumber).
+- **1 Dec 2026:** rebuilt with 0003 (`fix/call-risk-hardening`, call-risk item 9): `AT+CHLD=0` releases held/waiting calls only and answers ERROR otherwise; `AT+CHLD=1` (Tesla red button) still hangs up. Installed by atomic rename; WirePlumber maps it from its next start (reboot). Rollback of 0003: `run0 --no-ask-password sh /var/lib/fp5-backup/spa-hfp-chld-<ts>/rollback.sh spa /var/lib/fp5-backup/spa-hfp-chld-<ts>`.
 
 ### `hfp-dbus-homed-reload`
 
@@ -593,7 +607,7 @@ is absent from the raw set.
 
 ### `car-mpris-guard`
 
-- **Name:** Car media guard v2.2
+- **Name:** Car media guard v2.3
 - **Why:** After a call or the car mic button the A2DP volume sticks at 0 and AVRCP stops controlling Podcasts.
 - **Branch / commit:** `fix/car-guard-disconnect` `597f0ee`
 - **Where:** ${HOME}/.local/bin/fp5-car-mpris-guard and user unit fp5-car-mpris-guard.service
@@ -601,7 +615,8 @@ is absent from the raw set.
 - **Scope:** on-device (checked by --online, and by --all-scopes)
 - **Required:** yes
 - **Phone 2026-11-26:** present
-- **Check:** (1) `${HOME}/.local/bin/fp5-car-mpris-guard` is a regular file, executable; sha256 prefix `1d1ca47e` is last_known and only warns. (2) user unit `fp5-car-mpris-guard.service` is enabled.
+- **Check:** (1) `${HOME}/.local/bin/fp5-car-mpris-guard` is a regular file, executable; sha256 prefix `993f238d` is last_known and only warns. (2) user unit `fp5-car-mpris-guard.service` is enabled.
+- **Note:** v2.3 (1 Dec 2026, `fix/call-risk-hardening`, call-risk item 7) caps the learned and restored A2DP volume at 60%. The running guard picks it up at its next start (reboot).
 
 ### `quiet-hours`
 
@@ -613,7 +628,8 @@ is absent from the raw set.
 - **Scope:** on-device (checked by --online, and by --all-scopes)
 - **Required:** yes
 - **Phone 2026-11-26:** present
-- **Check:** (1) user unit `fp5-quiet-hours-on.timer` is enabled. (2) user unit `fp5-quiet-hours-off.timer` is enabled.
+- **Check:** (1) user unit `fp5-quiet-hours-on.timer` is enabled. (2) user unit `fp5-quiet-hours-off.timer` is enabled. (3) the off-timer drop-in `50-fp5-persistent.conf` has `Persistent=true`. (4) the off-service drop-in runs `fp5-quiet-hours-apply end` (sets `full` only outside 21-07). (5) user unit `fp5-quiet-hours-login.service` is enabled.
+- **Note:** 1 Dec 2026 (`fix/call-risk-hardening`, call-risk item 4): a phone that was off or asleep at 07:00 now ends quiet hours at boot or resume, and a login outside 21-07 on `silent` goes back to `full`.
 
 ### `repeat-caller`
 
