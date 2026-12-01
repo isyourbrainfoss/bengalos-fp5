@@ -80,6 +80,27 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(round(G.vol_pct(self.ph.car())), 35)
         self.assertTrue(any("was muted at 0% -> unmuted, 35%" in l for l in self.logs), self.logs)
 
+    def test_learned_volume_capped_at_60(self):
+        """call-risk item 7: 100% seen (after a call) is learned as 60%."""
+        self.ph.car().update(sink(100, False))
+        self.g.check()
+        self.mute_car(0)
+        self.g.check()
+        self.assertIn(("set-sink-volume", SINK, "60%"), self.ph.calls)
+
+    def test_stored_loud_volume_restored_at_60(self):
+        self.g.good[G.key(SINK)] = 100
+        self.mute_car(0)
+        self.g.check()
+        self.assertIn(("set-sink-volume", SINK, "60%"), self.ph.calls)
+
+    def test_quiet_volume_still_learned_exactly(self):
+        self.ph.car().update(sink(22, False))
+        self.g.check()
+        self.mute_car(0)
+        self.g.check()
+        self.assertIn(("set-sink-volume", SINK, "22%"), self.ph.calls)
+
     def test_default_volume_without_history_is_not_100(self):
         self.mute_car(0)
         self.g.check()

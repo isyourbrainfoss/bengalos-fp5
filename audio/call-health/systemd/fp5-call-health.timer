@@ -1,0 +1,11 @@
+# call-risk item 3: every 15 min and 4 min after login (also pulls in fp5-health).
+[Unit]
+Description=FP5 call-readiness check every 15 min
+
+[Timer]
+OnStartupSec=4min
+OnCalendar=*:0/15
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

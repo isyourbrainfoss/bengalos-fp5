@@ -17,7 +17,9 @@ if [ -z "$PW" ]; then
 fi
 OUT=${TMPDIR:-/tmp}/fp5-mm-harness
 B=$PW/spa/plugins/bluez5
-cc -O1 -g -Wall -Wno-unused-parameter \
+CHLD0=
+grep -q mm_release_held_waiting "$B/modemmanager.h" && CHLD0=-DFP5_CHLD0  # 0003 applied
+cc -O1 -g -Wall -Wno-unused-parameter $CHLD0 \
    -I"$PW/spa/include" -I"$PW/spa/include-private" -I"$B" -I"$HERE/tests/stub" \
    $(pkg-config --cflags dbus-1 ModemManager) \
    tests/mm_harness.c "$B/modemmanager.c" -o "$OUT" \

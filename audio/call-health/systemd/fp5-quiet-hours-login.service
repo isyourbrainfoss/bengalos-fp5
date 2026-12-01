@@ -1,0 +1,12 @@
+# call-risk item 4 (2026-12-01): at login, sounds back to "full" when the
+# phone starts outside quiet hours (21-07) still on "silent".
+[Unit]
+Description=FP5: quiet hours check at login (full outside 21-07)
+After=graphical-session.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/fp5-quiet-hours-apply login
+
+[Install]
+WantedBy=graphical-session.target

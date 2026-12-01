@@ -33,10 +33,14 @@
 # Off: touch ~/.config/fp5-car-guard.off (both parts, takes effect at once),
 #      FP5_CAR_AUDIO_GUARD=off / FP5_CAR_PLAYER_GUARD=off in the unit, or
 #      systemctl --user disable --now fp5-car-mpris-guard.
+#    v2.3 (01.12, call-risk item 7): the remembered "good" volume and the
+#    restore target are capped at 60% (MAX_LEARN_PCT). A call ending with
+#    the HFP speaker at 100% must not come back as 100% car media volume.
 # Logs never contain Bluetooth addresses, node names or player names.
 import hashlib, json, os, re, subprocess, sys, time
 
 MIN_PCT = 5
+MAX_LEARN_PCT = 60  # never learn or restore a louder "good" volume
 DEBOUNCE_MS = 1000
 PERIOD_S = 10
 AUDIO_MAX, AUDIO_WINDOW = 10, 600
@@ -201,8 +205,9 @@ class Guard:
             if v is None:
                 continue
             if not muted and v >= MIN_PCT:
-                if abs(self.good.get(k, -1) - v) >= 1:
-                    self.good[k] = round(v)
+                lv = min(round(v), MAX_LEARN_PCT)
+                if abs(self.good.get(k, -1) - lv) >= 1:
+                    self.good[k] = lv
                     changed = True
                 continue
             now = self.clock()
@@ -216,7 +221,7 @@ class Guard:
                 continue
             self.limit_logged.discard(k)
             target = int(self.good.get(k, self.default_vol))
-            target = max(MIN_PCT, min(100, target))
+            target = max(MIN_PCT, min(MAX_LEARN_PCT, target))
             ok = True
             if muted:
                 ok &= bool(self.pactl_set("set-sink-mute", s["name"], "0"))

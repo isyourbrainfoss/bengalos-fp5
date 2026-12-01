@@ -1,0 +1,51 @@
+#!/usr/bin/python3
+"""fp5-quiet-hours-apply end|login (call-risk item 4, 2026-12-01).
+
+Quiet hours are 21:00-07:00 (Europe/Oslo, the phone's local time). The
+07:00 timer is now Persistent=true, so a phone that was off or asleep at
+07:00 runs this at boot/resume; "end" and "login" both set the feedbackd
+profile to "full" only when the current time is OUTSIDE quiet hours (a
+catch-up run at 23:00 must not undo quiet hours). Inside quiet hours it
+changes nothing. Never touches anything but org.sigxcpu.feedbackd profile.
+"""
+import subprocess, sys, time
+
+QUIET_START, QUIET_END = 21, 7
+
+
+def in_quiet_hours(hour):
+    return hour >= QUIET_START or hour < QUIET_END
+
+
+def gs_get():
+    r = subprocess.run(["gsettings", "get", "org.sigxcpu.feedbackd", "profile"],
+                       capture_output=True, text=True, timeout=10)
+    return r.stdout.strip().strip("'") if r.returncode == 0 else None
+
+
+def gs_set(v):
+    return subprocess.run(["gsettings", "set", "org.sigxcpu.feedbackd", "profile", v],
+                          timeout=10).returncode == 0
+
+
+def apply(mode, hour, get=gs_get, set_=gs_set, log=print):
+    if in_quiet_hours(hour):
+        log("%s: inside quiet hours (%02d h): profile left as is" % (mode, hour))
+        return False
+    cur = get()
+    if cur == "full":
+        log("%s: outside quiet hours: profile already full" % mode)
+        return False
+    ok = set_("full")
+    log("%s: outside quiet hours: profile %s -> full%s" % (mode, cur, "" if ok else " FAILED"))
+    return ok
+
+
+def main(argv):
+    mode = argv[1] if len(argv) > 1 else "end"
+    apply(mode, time.localtime().tm_hour)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

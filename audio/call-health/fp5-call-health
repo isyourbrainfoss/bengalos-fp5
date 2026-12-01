@@ -1,0 +1,268 @@
+#!/usr/bin/python3
+"""fp5-call-health (BengalOS avvik, 2026-12-01, call-risk items 3, 4, 6, 13).
+
+Read-only checks that decide whether the phone can take and place calls,
+run every 15 min, 4 min after login and on resume from suspend (after
+fp5-health, which it pulls in with Wants=). One persistent Phosh
+notification while something call-critical is wrong; it is replaced when
+the problem changes and closed when everything is fine again.
+
+critical (notification, urgency critical, stays until fixed)
+  sim        SIM locked (ModemManager state "locked" or SIM PIN/PUK needed)
+  ims        VoLTE (imsd oFono modem) offline for more than 5 minutes
+warn (notification, normal urgency, stays)
+  bridge     fp5-hfp-modem-bridge does not own its D-Bus name (car calls dead)
+  overlay    WirePlumber runs without the patched libspa-bluez5 overlay
+  quiet      feedbackd profile "silent" outside quiet hours 21-07
+  health     fp5-health (carried fixes) reports failures
+info (status file and journal only)
+  route0     the car's saved HFP mic route volume is 0 (the bridge raises it
+             at call start; listed so a silent uplink can be explained)
+  cvsd       WirePlumber remembers CVSD (not mSBC) as the car's HFP profile
+
+Never changes anything (no SIM PIN, no modem, no audio). Never prints
+phone numbers, SIP URIs, Bluetooth addresses or IP addresses.
+State: ~/.local/state/fp5-call-health/{status.json,state.json}
+Off: touch ~/.config/fp5-call-health.off
+"""
+import json, os, re, subprocess, sys, time
+from pathlib import Path
+
+HOME = Path(os.environ.get("HOME", "/home/fp5"))
+STATE = Path(os.environ.get("FP5_CALL_HEALTH_STATE", HOME / ".local/state/fp5-call-health"))
+OFF = HOME / ".config/fp5-call-health.off"
+WP_STATE = HOME / ".local/state/wireplumber"
+BRIDGE_NAME = "io.github.isyourbrainfoss.Fp5HfpModem"
+OVERLAY_DIR = "/var/lib/fp5-oot/spa-hfp/"
+IMS_GRACE_S = 300
+QUIET_START, QUIET_END = 21, 7
+MM_STATE_LOCKED = 2
+MM_LOCK_SIM_PIN, MM_LOCK_SIM_PUK = 2, 4
+APP = "fp5-call-health"
+
+
+def run(argv, timeout=8):
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+        return r.returncode, r.stdout
+    except (OSError, subprocess.SubprocessError):
+        return 127, ""
+
+
+def redact(s):
+    s = re.sub(r"([0-9A-Fa-f]{2}[:_-]){5}[0-9A-Fa-f]{2}", "XX", str(s))
+    s = re.sub(r"\b\d{1,3}(\.\d{1,3}){3}\b", "<ip>", s)
+    s = re.sub(r"sips?:[^\s'\"]+", "<sip>", s)
+    return re.sub(r"\+?\d[\d ]{5,}\d", "<num>", s)
+
+
+# ---------------- probes (each returns plain data; tests replace them) ----------------
+def probe_mm():
+    """(present, state, unlock_required) of the first ModemManager modem."""
+    rc, out = run(["gdbus", "call", "--system", "--dest", "org.freedesktop.ModemManager1",
+                   "--object-path", "/org/freedesktop/ModemManager1",
+                   "--method", "org.freedesktop.DBus.ObjectManager.GetManagedObjects"])
+    if rc:
+        return (False, None, None)
+    m = re.search(r"'org\.freedesktop\.ModemManager1\.Modem': \{(.*?)\}, '", out, re.S) or \
+        re.search(r"'org\.freedesktop\.ModemManager1\.Modem': \{(.*)", out, re.S)
+    if not m:
+        return (False, None, None)
+    body = m.group(1)
+    st = re.search(r"'State': <(-?\d+)>", body)
+    ul = re.search(r"'UnlockRequired': <(?:uint32 )?(\d+)>", body)
+    return (True, int(st.group(1)) if st else None, int(ul.group(1)) if ul else None)
+
+
+def probe_ims():
+    """True/False: imsd's oFono modem is present and Online; None: oFono absent."""
+    rc, out = run(["gdbus", "call", "--system", "--dest", "org.ofono", "--object-path", "/",
+                   "--method", "org.ofono.Manager.GetModems"])
+    if rc:
+        return None
+    m = re.search(r"objectpath '/imsd', \{(.*?)\}\)", out, re.S)
+    if not m:
+        return False
+    return "'Online': <true>" in m.group(1)
+
+
+def probe_bridge():
+    rc, out = run(["gdbus", "call", "--system", "--dest", "org.freedesktop.DBus",
+                   "--object-path", "/org/freedesktop/DBus",
+                   "--method", "org.freedesktop.DBus.NameHasOwner", BRIDGE_NAME])
+    if rc:
+        return None
+    return "true" in out
+
+
+def probe_overlay():
+    """'overlay', 'system', 'none' (bluez5 plugin not loaded) or None."""
+    rc, out = run(["systemctl", "--user", "show", "-p", "MainPID", "--value", "wireplumber.service"])
+    pid = out.strip()
+    if rc or not pid.isdigit() or pid == "0":
+        return None
+    try:
+        maps = Path("/proc/%s/maps" % pid).read_text()
+    except OSError:
+        return None
+    libs = {l.split()[-1] for l in maps.splitlines() if l.endswith("libspa-bluez5.so")}
+    if any(p.startswith(OVERLAY_DIR) for p in libs):
+        return "overlay"
+    return "system" if libs else "none"
+
+
+def probe_profile():
+    rc, out = run(["gsettings", "get", "org.sigxcpu.feedbackd", "profile"])
+    return out.strip().strip("'") if rc == 0 else None
+
+
+def probe_wp_state():
+    """(route0, cvsd) from WirePlumber's state files (no names kept)."""
+    route0 = cvsd = False
+    try:
+        for line in (WP_STATE / "default-routes").read_text().splitlines():
+            if "handsfree-input=" in line and re.search(r'"channelVolumes":\[0(\.0+)?\]', line.replace(" ", "")):
+                route0 = True
+    except OSError:
+        pass
+    try:
+        cvsd = "=headset-head-unit-cvsd" in (WP_STATE / "bluetooth-autoswitch").read_text()
+    except OSError:
+        pass
+    return route0, cvsd
+
+
+def probe_health():
+    """Number of fp5-health failures, or None if unknown."""
+    try:
+        d = json.loads((HOME / ".local/state/fp5-health/status.json").read_text())
+    except (OSError, ValueError):
+        return None
+    return 0 if d.get("ok") else len(d.get("failures") or []) or 1
+
+
+PROBES = dict(mm=probe_mm, ims=probe_ims, bridge=probe_bridge, overlay=probe_overlay,
+              profile=probe_profile, wp=probe_wp_state, health=probe_health)
+
+
+def in_quiet_hours(hour):
+    return hour >= QUIET_START or hour < QUIET_END
+
+
+# ---------------- evaluation ----------------
+def evaluate(p, st, now, hour):
+    """p: probe results; st: persisted state (ims_bad_since). Returns problems
+    [(level, id, text)] and the new state."""
+    probs = []
+    st = dict(st)
+    present, mstate, unlock = p["mm"]
+    if present and (mstate == MM_STATE_LOCKED or unlock in (MM_LOCK_SIM_PIN, MM_LOCK_SIM_PUK)):
+        probs.append(("critical", "sim", "SIM is locked: no calls (not even 112 over VoLTE). Unlock it in Settings > Mobile."))
+    ims = p["ims"]  # None: oFono/imsd not on the bus at all (also bad)
+    if ims is not True:
+        since = st.setdefault("ims_bad_since", now)
+        if now - since > IMS_GRACE_S:
+            mins = int((now - since) // 60)
+            probs.append(("critical", "ims", "VoLTE has been offline for %d min: calls may fail or fall back to 2G/3G." % mins))
+    else:
+        st.pop("ims_bad_since", None)
+    if p["bridge"] is False:
+        probs.append(("warn", "bridge", "Car call control is not running (fp5-hfp-modem-bridge)."))
+    if p["overlay"] == "system":
+        probs.append(("warn", "overlay", "Car calling is off: WirePlumber runs without the patched Bluetooth plugin."))
+    prof = p["profile"]
+    if prof == "silent" and not in_quiet_hours(hour):
+        probs.append(("warn", "quiet", "Sounds are on 'silent' outside quiet hours (21-07): calls will not ring."))
+    h = p["health"]
+    if h:
+        probs.append(("warn", "health", "fp5-health: %d carried fix(es) failing." % h))
+    route0, cvsd = p["wp"]
+    if route0:
+        probs.append(("info", "route0", "car HFP mic route saved at 0% (raised by the bridge at call start)"))
+    if cvsd:
+        probs.append(("info", "cvsd", "WirePlumber remembers CVSD as the car's HFP profile"))
+    return probs, st
+
+
+def needs_recheck(st, now):
+    """IMS bad but not yet past the grace: ask for a re-run after the grace."""
+    s = st.get("ims_bad_since")
+    return s is not None and now - s <= IMS_GRACE_S
+
+
+# ---------------- notification ----------------
+def notify(text, critical, replaces):
+    hints = "{'urgency': <byte %d>, 'resident': <true>}" % (2 if critical else 1)
+    rc, out = run(["gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications",
+                   "--object-path", "/org/freedesktop/Notifications",
+                   "--method", "org.freedesktop.Notifications.Notify",
+                   APP, str(int(replaces or 0)), "dialog-warning-symbolic",
+                   "Phone calls need attention" if critical else "FP5 call check", text, "[]", hints, "0"])
+    m = re.search(r"uint32 (\d+)", out)
+    return int(m.group(1)) if rc == 0 and m else 0
+
+
+def close_notification(nid):
+    run(["gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications",
+         "--object-path", "/org/freedesktop/Notifications",
+         "--method", "org.freedesktop.Notifications.CloseNotification", str(int(nid))])
+
+
+def schedule_recheck(delay_s):
+    run(["systemd-run", "--user", "--on-active=%ds" % delay_s, "--timer-property=AccuracySec=5s",
+         "--unit=fp5-call-health-recheck", "--collect",
+         "systemctl", "--user", "start", "--no-block", "fp5-call-health.service"])
+
+
+def atomic_write(path, text):
+    tmp = path.parent / (".%s.%d.tmp" % (path.name, os.getpid()))
+    tmp.write_text(text)
+    os.replace(tmp, path)
+
+
+def main(argv=None, probes=None, now=None, hour=None, notifier=None, closer=None,
+         rechecker=None, log=print):
+    if OFF.exists():
+        log("off (%s)" % OFF)
+        return 0
+    probes = probes or PROBES
+    now = time.time() if now is None else now
+    hour = time.localtime(now).tm_hour if hour is None else hour
+    notifier, closer = notifier or notify, closer or close_notification
+    rechecker = rechecker or schedule_recheck
+    STATE.mkdir(parents=True, exist_ok=True)
+    try:
+        st = json.loads((STATE / "state.json").read_text())
+    except (OSError, ValueError):
+        st = {}
+    p = {k: f() for k, f in probes.items()}
+    probs, st = evaluate(p, st, now, hour)
+    loud = [x for x in probs if x[0] in ("critical", "warn")]
+    sig = "|".join(sorted(x[1] for x in loud))
+    nid = int(st.get("notification_id") or 0)
+    if loud:
+        if sig != st.get("signature") or not nid:
+            text = "\n".join(x[2] for x in loud)
+            nid = notifier(redact(text), any(x[0] == "critical" for x in loud), nid) or nid
+            st["notification_id"] = nid
+            st["signature"] = sig
+    else:
+        if nid:
+            closer(nid)
+        st.pop("notification_id", None)
+        st.pop("signature", None)
+    if needs_recheck(st, now):
+        rechecker(int(IMS_GRACE_S - (now - st["ims_bad_since"])) + 15)
+    atomic_write(STATE / "state.json", json.dumps(st) + "\n")
+    status = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(now)),
+              "ok": not loud, "problems": [{"level": a, "id": b, "text": redact(c)} for a, b, c in probs]}
+    atomic_write(STATE / "status.json", json.dumps(status, indent=2) + "\n")
+    for a, b, c in probs:
+        log(redact("%s %s: %s" % (a, b, c)))
+    if not probs:
+        log("ok")
+    return 0  # problems are reported, not a unit failure
+
+
+if __name__ == "__main__":
+    sys.exit(main())

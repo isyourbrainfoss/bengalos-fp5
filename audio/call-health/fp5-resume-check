@@ -1,0 +1,13 @@
+#!/bin/sh
+# fp5-resume-check (call-risk item 3, 2026-12-01): run fp5-call-health (and,
+# through Wants=, fp5-health) right after the phone resumes from suspend,
+# so a SIM lock or lost VoLTE registration shows up at once.
+# Listens to logind PrepareForSleep(false) on the system bus. Read-only.
+gdbus monitor --system --dest org.freedesktop.login1 --object-path /org/freedesktop/login1 |
+while read -r line; do
+    case "$line" in
+        *PrepareForSleep*false*)
+            sleep "${FP5_RESUME_DELAY:-20}"  # let the modem and imsd settle
+            systemctl --user start --no-block fp5-call-health.service ;;
+    esac
+done

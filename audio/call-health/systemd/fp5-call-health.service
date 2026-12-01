@@ -1,0 +1,9 @@
+# call-risk item 3 (2026-12-01): call-readiness check + persistent notification.
+[Unit]
+Description=FP5: can the phone take and place calls? (read-only check, notifies)
+Wants=fp5-health.service
+After=fp5-health.service graphical-session.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/fp5-call-health

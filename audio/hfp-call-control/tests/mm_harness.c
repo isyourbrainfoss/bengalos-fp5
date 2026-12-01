@@ -122,6 +122,14 @@ int main(int argc, char **argv)
 	/* DTMF from the car keypad */
 	CHECK(mm_send_dtmf(mm, "5", NULL, &e), "AT+VTS accepted");
 	CHECK(wait_for(&results_ok, 2, 3000), "AT+VTS -> OK");
+#ifdef FP5_CHLD0
+	/* 0003: AT+CHLD=0 with only an active call -> ERROR, the call stays up */
+	e = 0;
+	CHECK(!mm_release_held_waiting(mm, NULL, &e) && e == CMEE_OPERATION_NOT_ALLOWED,
+	      "AT+CHLD=0 with no held/waiting call -> ERROR (not allowed)");
+	pump(300);
+	CHECK(active == 1 && !spa_list_is_empty(mm_get_calls(mm)), "AT+CHLD=0 left the active call alone");
+#endif
 	/* car hangs up (AT+CHUP) */
 	CHECK(mm_hangup_call(mm, NULL, &e), "AT+CHUP accepted");
 	CHECK(wait_for(&results_ok, 3, 3000), "AT+CHUP -> OK");
