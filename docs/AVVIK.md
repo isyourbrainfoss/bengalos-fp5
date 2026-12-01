@@ -770,3 +770,25 @@ NekoCWD sitt Snapshot-overlay (`cameractrl`, Debian-pakken heter det, Guido sier
 **Tester:** `sh feed/carried-fixes/tests/run.sh` — ALL TESTS PASSED. Én forventet SKIP: `fsck.erofs` er ikke tilgjengelig, så ekte sysext-raws ble ikke pakket ut.
 
 **Telefonen:** urørt.
+
+## 2026-12-01 16:23 — Jobbilde: arbeidskamera til ~/Pictures/Jobb (Kristians «ja sett opp» t1198u)
+
+Hold inne Kamera (Snapshot) i Phosh-appgitteret og velg «Jobbilde». Bildene og videoene fra den økten havner i `~/Pictures/Jobb/Camera` i stedet for `~/Pictures/Camera` og `~/Videos/Camera`. Åpner du Kamera som vanlig, oppfører det seg som før.
+
+Snapshot 51.0-2 har ingen gsettings-nøkkel for lagringsmappe (oppstrøms issue #88). Den bruker `GLib.user_special_dir(Pictures|Videos)` og legger alltid til underkatalogen `Camera`. Phosh 0.59 viser `.desktop`-`Actions=` øverst i menyen ved langt trykk (`g_desktop_app_info_list_actions` i libphosh).
+
+**Install på lab-FP5 16:23:31 (Europe/Oslo), bare bruker fp5, ingen `run0`, ingen sysext, ingen restart av beskyttede tjenester:**
+- `~/.local/share/applications/org.gnome.Snapshot.desktop` — kopi av systemfilen pluss `Actions=jobbilde;` (hoved-`Exec=snapshot` og `DBusActivatable=true` uendret), sha256 `fd40f82b91ea3f007b5772f2db0b4c3ba418bf8aa73cd4b13c6667af6f2fc652`
+- `~/.local/share/fp5-work-camera/snapshot-jobb` sha256 `efe70af6de147792d240f94f6edb0ff77db37b877f054f4af96edef229f98dfa` — midlertidig `XDG_CONFIG_HOME` med `user-dirs.dirs` som peker `XDG_PICTURES_DIR` og `XDG_VIDEOS_DIR` til `$HOME/Pictures/Jobb` (øvrig `~/.config` via symlink, den ekte `~/.config/user-dirs.dirs` røres ikke)
+- `~/.local/share/fp5-work-camera/check-override` sha256 `1c617b6790691fcea4b6ee6c8c94c4599f60e71f973a4f8afe8bac03ddfb7570` — sjekker at handlingen fortsatt finnes, og at system-`.desktop` ikke har endret seg siden install (baseline sha256 av `/usr/share/applications/org.gnome.Snapshot.desktop`: `5d917e9e672fd42f8c799e1dee03c8bd10448f8590c7e8be640f68e4e8e8e987`)
+- `~/Pictures/Jobb` og `~/Pictures/Jobb/Camera` opprettet med modus 700
+
+**Ikke synket:** Ingen Nextcloud-skrivebordsklient (`~/.config/Nextcloud` finnes ikke). GNOME Online Accounts har ownCloud/Nextcloud med filer slått på, men det er en fjern WebDAV-montering, ikke lokal mappe-synk av `~/Pictures`. Syncthing-pakken er installert (og det finnes en Phosh-hurtiginnstilling), men ingen brukerkonfig og ingen prosess. Hvis `~/Pictures` senere synkes med Syncthing eller en Nextcloud-klient, må `Jobb` utelates.
+
+**Hvis Kamera allerede er åpen:** Jobbilde lukker den først (varsel på engelsk) og starter på nytt med jobbmappe, slik at jobbbilder ikke havner i den private mappen. Er Jobbilde-økten allerede i gang, vises bare det åpne vinduet.
+
+**Begrensninger:** Snapshot legger alltid til `Camera/`, så filene ligger i `~/Pictures/Jobb/Camera`. Mens en Jobbilde-økt er åpen, bruker et vanlig trykk på Kamera samme instans (GApplication), så nye bilder også går til jobbmappen; lukk Kamera for å avslutte økten. En senere oppdatering av system-`.desktop` kan skille seg fra den lokale kopien; kjør `~/.local/share/fp5-work-camera/check-override`. Dette er ikke krok i `fp5-health` (det verktøyet følger carried-fixes-pakken og ble endret samme dag).
+
+**Sjekk (ingen bilder tatt):** `desktop-file-validate` ok; Gio lister handlingen `jobbilde` med navnet «Jobbilde»; `--dry-run` gir Pictures/Videos `~/Pictures/Jobb`. Kort oppstart 16:24:01 (Europe/Oslo): prosessen hadde `FP5_WORK_CAMERA=1` og midlertidig `XDG_CONFIG_HOME` med riktig `user-dirs.dirs`; `gapplication quit` lukket den med en gang; ingen midlertidige mapper igjen; `~/Pictures/Camera` urørt; ekte `user-dirs.dirs` fortsatt `$HOME/Pictures`.
+
+**Tilbake:** `sh ~/.local/state/fp5-work-camera/backup-20261201T162331/rollback.sh` (fjerner bare overstyringen og wrapperen; bilder i `~/Pictures/Jobb` blir liggende).
