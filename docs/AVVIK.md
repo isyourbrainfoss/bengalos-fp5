@@ -961,3 +961,15 @@ Etter gårsdagens transport-retry kunne utgående taleoppringing fra Tesla gi d�
 **Backup:** `~/fp5-backup/jobbilde-dbus-20261202/org.gnome.Snapshot.desktop`. Tilbake: `cp -p ~/fp5-backup/jobbilde-dbus-20261202/org.gnome.Snapshot.desktop ~/.local/share/applications/`
 
 **Test:** `snapshot-jobb --dry-run` gir SAVE `~/Pictures/Jobb/Camera`. Ekte trykk ikke testet ennå.
+
+## 2026-12-02 14:22: Minnebeskyttelsen fra 1. desember rullet tilbake (DES-37/DES-41, Kristian t1274u)
+
+**Hvorfor:** Kristian opplevde stadige frys 2. desember, særlig når han sveiper opp og bytter mellom åpne vinduer (flere sekunder, nesten hver gang). Phoc logger `connector DSI-1: Atomic commit failed: Device or resource busy`. Minnebeskyttelsen fra 1. desember 17:37 ga mange tjenester MemoryMin/MemoryLow (blant annet Phosh min 192M / low 768M, Phoc-økten min 96M / low 256M, user.slice low 1664M) og senket vm.swappiness fra 133 til 70. Firefox og Grok Bot hadde mye i swap. Kristian: «la oss prøve å rulle tilbake. jeg brukte grok bot + firefox fint samtidig før».
+
+**Endring (Kristian kjørte `run0 sh ~/m.sh`, sha256 b12ad60c4206…):** Fjernet alle 29 `60-fp5-memprot.conf`-drop-ins under `/etc/systemd` og `~/.config/systemd/user`, og `/etc/sysctl.d/90-fp5-swappiness.conf`. vm.swappiness = 133 igjen (fra `/usr/lib/sysctl.d/80-bengalos.conf`). Live MemoryMin/MemoryLow på kjørende cgroups satt til 0. Beholdt med vilje: fryseloggeren `fp5-freeze-logger`, dock-innstillingen `/etc/phosh/phoc.ini` (1080p på DP-1) og zram-taket `zz-fp5-zram-cap.conf`. Det gamle samleskriptet `/var/lib/fp5-backup/memprot-freeze-20261201/rollback.sh` ville fjernet alle tre. Ingen omstart, ingen tjenester startet på nytt.
+
+**Kontroll 14:33:** 0 drop-ins igjen, swappiness 133, eneste gjenværende beskyttelse er `systemd-oomd` (upstream, min 64M / low 64M). Fryselogger aktiv, `/etc/phosh/phoc.ini` finnes.
+
+**Resultat:** Kristian 14:33: «det er mye mer snappy nå med grok bot og firefox åpent. men jeg tenker fortsatt at minne er et problem».
+
+**Backup:** `/var/lib/fp5-backup/memprot-only-rollback-20261202T142223/` (`etc/`, `home/`, `files.txt`, `cgroup-before.txt`). Tilbake: `run0 sh -c 'cp -a /var/lib/fp5-backup/memprot-only-rollback-20261202T142223/etc / ; cp -a /var/lib/fp5-backup/memprot-only-rollback-20261202T142223/home / ; sysctl -w vm.swappiness=70'`, deretter omstart.
