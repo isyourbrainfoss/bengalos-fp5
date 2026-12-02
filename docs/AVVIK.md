@@ -951,3 +951,13 @@ Etter gårsdagens transport-retry kunne utgående taleoppringing fra Tesla gi d�
 **Varig fiks (ikke utført, trenger ja):** (1) Upstream phrog/gnome-session: `gnome-session-init-worker` må avsluttes når greeter-økten er ferdig, slik at logind kan stenge c1 og stoppe `user@981`. (2) Snevre inn `session-.scope`-minnebeskyttelsen slik at den ikke gjelder greeter-økter. (3) Ikke starte full GNOME-brukerstack (særlig fjernskrivebord) i greeter-økten.
 
 **Merk:** Ikke ført på carried-fixes-lista (lokal opprydding på denne telefonen).
+
+## 2026-12-02 10:05: Jobbilde-knappen i kameraet (Phosh long-press)
+
+**Årsak:** Brukeroverstyringen `~/.local/share/applications/org.gnome.Snapshot.desktop` har `DBusActivatable=true` (linje 183). Phosh starter da kameraet via D-Bus (`org.gnome.Snapshot`, `/usr/bin/snapshot --gapplication-service`) og bruker ikke `Exec=` i `[Desktop Action jobbilde]` (snapshot-jobb). Logg 09:47:38: D-Bus-aktivering fra phosh, og bildene 09:47:54 og 09:48:02 havnet i `~/Pictures/Camera`, ikke `~/Pictures/Jobb/Camera`.
+
+**Endring (Kristian «ja» t1256u):** `DBusActivatable=true` → `false` i brukeroverstyringen. Ingen root, ingen omstart.
+
+**Backup:** `~/fp5-backup/jobbilde-dbus-20261202/org.gnome.Snapshot.desktop`. Tilbake: `cp -p ~/fp5-backup/jobbilde-dbus-20261202/org.gnome.Snapshot.desktop ~/.local/share/applications/`
+
+**Test:** `snapshot-jobb --dry-run` gir SAVE `~/Pictures/Jobb/Camera`. Ekte trykk ikke testet ennå.
