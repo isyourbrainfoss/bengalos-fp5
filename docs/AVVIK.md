@@ -901,3 +901,15 @@ Etter gårsdagens transport-retry kunne utgående taleoppringing fra Tesla gi d�
 **Etter neste død, les:** `current-pre.txt` og siste `pre` uten `post` i `history.log`. Hvis `kmsg-live.log` (eller en `kmsg-*-orphaned.log`) finnes, er det siste som ble fsync-et før frysing/død. Les også den eksisterende vakten: `/var/lib/fp5-suspend-guard/last-pre.txt` og `history.log`.
 
 **Merk:** Ikke ført på carried-fixes-lista (diagnoseverktøy for denne telefonen). Historikk-linjene 22:32:09 og 22:32:45 er hook-tester, ikke ekte dvale.
+
+## 2026-12-02 08:49: Hotspot PMF av (DES-15, test)
+
+**Hvorfor:** Android-klienten (iodéOS FP5) får DHCP, men sier «Connected, no internet». Tesla virker. NAT, ruting og DNS er sjekket og i orden. En conntrack-prøve viste null flyter fra klienten, så klienten sender ikke trafikk. Den vanligste kjente årsaken upstream er PMF-interop (NM #841, Fedora 78770, Launchpad 1972790).
+
+**Endring:** NM-hotspotprofilen (uuid 583b4d45-…) `802-11-wireless-security.pmf` 0 (standard) → 1 (av), via `nmcli con mod` som fp5. Bånd er ikke endret. Hotspoten var ikke aktiv, så ingenting ble restartet.
+
+**Backup:** `~/fp5-backup/hotspot-pmf-band-20261202.txt` (pmf=0, band tomt).
+
+**Tilbake:** `nmcli con mod 583b4d45-7923-453a-92b6-ba18363106bd 802-11-wireless-security.pmf 0`
+
+**Status:** Test. Kristian sjekker Android. Hvis det ikke hjelper, settes den tilbake.
