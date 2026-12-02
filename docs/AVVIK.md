@@ -913,3 +913,5 @@ Etter gårsdagens transport-retry kunne utgående taleoppringing fra Tesla gi d�
 **Tilbake:** `nmcli con mod 583b4d45-7923-453a-92b6-ba18363106bd 802-11-wireless-security.pmf 0`
 
 **Status:** Test. Kristian sjekker Android. Hvis det ikke hjelper, settes den tilbake.
+
+**Resultat 08:51:** Hjalp ikke (samme «no internet» på Android). PMF satt tilbake til 0 (standard) med `nmcli con mod … pmf 0`. Profilen er nå som før. Avviket er lukket.
