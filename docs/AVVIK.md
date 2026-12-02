@@ -915,3 +915,17 @@ Etter gårsdagens transport-retry kunne utgående taleoppringing fra Tesla gi d�
 **Status:** Test. Kristian sjekker Android. Hvis det ikke hjelper, settes den tilbake.
 
 **Resultat 08:51:** Hjalp ikke (samme «no internet» på Android). PMF satt tilbake til 0 (standard) med `nmcli con mod … pmf 0`. Profilen er nå som før. Avviket er lukket.
+
+## 2026-12-02 09:01 — tcpdump i ~/bin for hotspot-opptak (DES-15, Kristians «installer tcpdump og se på trafikken» t1248s5317)
+
+**Hvorfor:** Android-klienten får DHCP, men viser «Connected, no internet». PMF av hjalp ikke (satt tilbake 08:51). En conntrack-prøve viste null flyter fra klienten. Neste steg er å se på selve rammen på wlan0 og opplink, uten å endre NM, brannmur eller modem.
+
+**Hva (kun verktøy, ingen systemendring):** `/usr` er skrivebeskyttet (erofs + sysext), og `/etc/apt` finnes ikke, så tcpdump ble ikke installert med apt. Debian arm64-pakken `tcpdump 4.99.7-2` (forky/sid, sha256 `ac4617b88ee6d71949d5a13e6f0321c4dc5739115858e5045a99003b4e6d2b7f`) ble lastet ned og pakket ut med `dpkg-deb -x` til `~/fp5-tools/tcpdump/`. Binæren er kopiert til `~/bin/tcpdump` (sha256 `1b70692881e777de23cb8b44556c90eb1b32230003626ecb0bc48ff1d984a9a9`). Den bruker systemets egne biblioteker (`libpcap0.8t64 1.11.0-1`, `libssl3t64 3.6.5-1`, `libc6 2.43-7`); ingen `LD_LIBRARY_PATH`, ingen setcap, ingen postinst, ingen sysext, `/usr` urørt.
+
+**Opptak:** `~/hs.sh` (sha256 `466543b2668f723547501bc3bd9f2cfaf0ec13ea73eb278b5c9a32fcf6e8d1c9`). Kjør `run0 sh ~/hs.sh` når hotspoten er på og Android er koblet til, og åpne en side i nettleseren i de 60 sekundene. Skriptet tar opptak på wlan0 og i parallell på opplink `qmapmux0.0` (samme filter: arp, icmp/icmp6, port 53, 67/68, tcp syn). Etter NAT er klientnettet ikke synlig på opplink, derfor samme filter der. Logg `~/hs.log` er renset for MAC/IP og eies av fp5. Pcap: `~/hs-wlan.pcap` og `~/hs-uplink.pcap` (også eies av fp5; inneholder rå adresser, leses bare med rense-sed).
+
+**Ikke kjørt ennå:** selve opptaket venter på at Kristian slår på hotspoten, kobler til Android og kjører kommandoen (run0 spør på telefonen).
+
+**Tilbake:** slett `~/bin/tcpdump`, `~/hs.sh`, `~/fp5-tools/tcpdump/` og ev. `~/hs.log`, `~/hs-wlan.pcap`, `~/hs-uplink.pcap`. Ingen pakker ble installert i systemet.
+
+**Merk:** Ikke ført på carried-fixes-lista (diagnoseverktøy for denne telefonen).
