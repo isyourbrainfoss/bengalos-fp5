@@ -973,3 +973,17 @@ Etter gårsdagens transport-retry kunne utgående taleoppringing fra Tesla gi d�
 **Resultat:** Kristian 14:33: «det er mye mer snappy nå med grok bot og firefox åpent. men jeg tenker fortsatt at minne er et problem».
 
 **Backup:** `/var/lib/fp5-backup/memprot-only-rollback-20261202T142223/` (`etc/`, `home/`, `files.txt`, `cgroup-before.txt`). Tilbake: `run0 sh -c 'cp -a /var/lib/fp5-backup/memprot-only-rollback-20261202T142223/etc / ; cp -a /var/lib/fp5-backup/memprot-only-rollback-20261202T142223/home / ; sysctl -w vm.swappiness=70'`, deretter omstart.
+
+## 2026-12-02 20:27 — Grok Bot-appen på lab-FP5 oppdatert fra 1.3.0 til 1.6.0 (Kristian t1292u: «kan du oppdatere grok bot?»)
+
+**Hva:** Brukerromsinstallasjonen av Grok Bot-skrivebordsappen på lab-FP5 ble byttet fra 1.3.0 til offisiell 1.6.0 (commit `ac942b3e91e8891c45b496c5a401c5be5ca37abd`). Ingen run0, ingen apt, ikke `.deb`. Den kjørende 1.3.0-prosessen ble ikke avsluttet, og 1.6.0 ble ikke startet.
+
+Nedlastet `Grok_Bot_1.6.0.AppImage` fra feeden `https://api2.cursor.sh/updates/api/download/stable/linux-arm64/sand` til `/home/fp5/Applications/` (155 612 893 byte, sha256 `c2198fbaa0f3c8acbefa4797aef48021c22db2fc4bb6cf380113659175bbb307`; ingen offisiell sjekksum publisert). Utpakking med `--appimage-extract` krevde brukersymbolet `libz.so` → `libz.so.1` via `LD_LIBRARY_PATH` (`/home/fp5/.local/lib/appimage-extract/libz.so`). Deretter `mv grok-bot grok-bot-1.3.0` og `mv squashfs-root grok-bot`. `.desktop` ble først kopiert til `~/.local/share/applications/grok-bot.desktop.1.3.0.bak`; bare `X-AppImage-Version` ble satt til `1.6.0`. `Exec` og `TryExec` er uendret (`/home/fp5/Applications/grok-bot/AppRun --no-sandbox --ozone-platform=wayland --enable-wayland-ime -- %U`).
+
+**Hvorfor:** Kristian ba om oppdatering av Grok Bot. Oppdatering inne i appen er ikke tilgjengelig på denne plattformen.
+
+**Etter (lesing):** Ny tre er 1.6.0 i `/home/fp5/Applications/grok-bot`. Forrige tre er 1.3.0 i `/home/fp5/Applications/grok-bot-1.3.0`. Eldre 0.78.1 ligger fortsatt i `/home/fp5/Applications/grok-bot-0.78.1`. AppImage-filene for 0.78.1, 1.3.0 og 1.6.0 ligger i `~/Applications/`. Den kjørende prosessen (pid 3594) peker på `/home/fp5/Applications/grok-bot-1.3.0/grok-bot`.
+
+**Tilbake:** Lukk appen. `mv ~/Applications/grok-bot ~/Applications/grok-bot-1.6.0 && mv ~/Applications/grok-bot-1.3.0 ~/Applications/grok-bot`. Sett `X-AppImage-Version=1.3.0` i `~/.local/share/applications/grok-bot.desktop`, eller kopier tilbake `grok-bot.desktop.1.3.0.bak`.
+
+**Merk:** 1.6.0 brukes først når Kristian lukker den gamle appen og starter den på nytt.
