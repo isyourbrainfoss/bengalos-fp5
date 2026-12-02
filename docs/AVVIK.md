@@ -929,3 +929,25 @@ Etter gårsdagens transport-retry kunne utgående taleoppringing fra Tesla gi d�
 **Tilbake:** slett `~/bin/tcpdump`, `~/hs.sh`, `~/fp5-tools/tcpdump/` og ev. `~/hs.log`, `~/hs-wlan.pcap`, `~/hs-uplink.pcap`. Ingen pakker ble installert i systemet.
 
 **Merk:** Ikke ført på carried-fixes-lista (diagnoseverktøy for denne telefonen).
+
+## 2026-12-02 09:24 — Hengende innloggingsøkt og fjernskrivebord (DES-41, Kristians ja t1250u)
+
+**Hvorfor:** Etter oppstart starter phrog/greetd en full GNOME-økt som `_greetd` (uid 981). Når Kristian logger inn, avslutter phrog («launched session, exiting in 500ms»), men `gnome-session-init-worker phrog` blir hengende som foreldreløs (ppid 1) i `session-c1.scope` (`active (abandoned)`). Øktlederen (tidligere greetd-barnet) er allerede borte. logind holder derfor økt c1 i `State=closing` siden innloggingsskjermen startet, og `user@981` blir ikke stoppet. Linger er ikke slått på for `_greetd`; det er den etterlatte prosessen som holder økten åpen. I `user@981` kjører fortsatt rygel, gnome-remote-desktop, pipewire, callaudiod og feedbackd for greeter-brukeren. Samtidig gir den lokale minnebeskyttelsen `/etc/systemd/system/session-.scope.d/60-fp5-memprot.conf` også den døde greeter-økten MemoryMin=96M og MemoryLow=256M, som konkurrerer med den ekte økten under minnetrykk. Dette er ikke velkomstveiviseren.
+
+**Upstream:** greetd forventer at greeter-økten avsluttes helt når phrog ber om brukerøkt og reveler seg, deretter startes brukerøkten (c2). `user@981` skal da forsvinne fordi Linger=no. Feilen er at `gnome-session-init-worker` overlever og holder logind-økten åpen.
+
+**Fjernskrivebord:** kjørte tre steder: systemenheten `gnome-remote-desktop.service` (`--system`), pluss handover/headless i både fp5-økten og `_greetd`, fordi enhetene er slått på globalt i `/etc/systemd/user/gnome-session.target.wants/` (28.11 17:50).
+
+**Hva, uten root, 09:24 (Europe/Oslo):** Stoppet `gnome-remote-desktop-handover.service` og `gnome-remote-desktop-headless.service` i fp5-økten. Ikke disable her: enhetene er slått på globalt i `/etc` og trenger root for varig av. `greetd`, `fp5-ims`, `ModemManager`, fp5 sin callaudiod og feedbackd uendret. Backup: `~/fp5-backup/grd-user-20261202/`. Midlertidig tilbake (bare fp5-økten): `sh ~/fp5-backup/grd-user-20261202/rollback.sh`.
+
+**Venter på run0:** `run0 sh ~/rg.sh` (sha256 `2d3eba451c5bd61d4a704a4e09fb4fb405f6b19e25e4bc743ebca1e3825deb8c`). Skriptet tar backup, sjekker at greetd er aktiv med samme MainPID, at c2 er den aktive fp5-økten, og at c1 (hvis den finnes) er greeter-økten til `_greetd`. Deretter `loginctl terminate-user _greetd` (faller tilbake til `systemctl stop session-c1.scope` og `user@981.service` om nødvendig). Det dreper ikke `greetd.service` (hovedprosessen er en annen PID, og fp5-økten er et eget session-worker-barn). Hvis greetd eller c2 ikke er i orden etterpå, stopper skriptet før fjernskrivebord endres. Så: `systemctl --user --global disable` av de tre bruker-enhetene og `systemctl disable --now gnome-remote-desktop.service`. Ingen restart av greetd, phoc, dbus, ModemManager, NetworkManager, PipeWire, WirePlumber, fp5-ims, feedbackd, callaudiod, bluetooth eller waydroid. Ingen sysext refresh.
+
+**Forventet minne etter run0:** `user-981.slice` brukte ca. 36 MB RAM og 218 MB swap (topp 1,5 GB), og MemoryLow=256M på den forlatte økten frigjøres. System-grd ca. 2 MB RAM og 18 MB swap. fp5-grd er allerede stoppet (ca. 37 MB swap frigjort 09:24).
+
+**Backup etter run0:** `/var/lib/fp5-backup/greeter-reap-20261202/` (`rollback.sh`, symlink-kopier, before/after).
+
+**Tilbake:** `run0 sh /var/lib/fp5-backup/greeter-reap-20261202/rollback.sh` slår på fjernskrivebord igjen (system, globalt for brukere, og i fp5-økten). Den hengende greeter-økten kan ikke gjenopprettes; den kan komme tilbake ved neste omstart inntil årsaken er fikset.
+
+**Varig fiks (ikke utført, trenger ja):** (1) Upstream phrog/gnome-session: `gnome-session-init-worker` må avsluttes når greeter-økten er ferdig, slik at logind kan stenge c1 og stoppe `user@981`. (2) Snevre inn `session-.scope`-minnebeskyttelsen slik at den ikke gjelder greeter-økter. (3) Ikke starte full GNOME-brukerstack (særlig fjernskrivebord) i greeter-økten.
+
+**Merk:** Ikke ført på carried-fixes-lista (lokal opprydding på denne telefonen).
