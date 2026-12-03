@@ -998,3 +998,15 @@ Nedlastet `Grok_Bot_1.6.0.AppImage` fra feeden `https://api2.cursor.sh/updates/a
 **Test 08:02 (Europe/Oslo):** `enable --now` på timeren utløste også en umiddelbar kjøring via `OnBootSec`. Journalen: «up to date at 1.6.0». Ingen endring av den installerte 1.6.0-mappen eller `.desktop` (`X-AppImage-Version=1.6.0`, `Exec` uendret). Opprydding fjernet `~/Applications/grok-bot-0.78.1` og AppImage-filene for 0.78.1, 1.3.0 og 1.6.0. Igjen: `~/Applications/grok-bot` (1.6.0) og `~/Applications/grok-bot-1.3.0`. Tjenesten avsluttet med suksess (13 s). Neste timerkjøring: torsdag 3. desember 13:05:33 Europe/Oslo (dagens kalender 12:30 + tilfeldig forsinkelse); den vil hoppe over fordi sjekken kl. 08:02 er under 36 t gammel. Deretter oddetallsdager mellom 12:30 og 13:30.
 
 **Tilbake:** Slå av: `systemctl --user disable --now grok-bot-update.timer`. Fjern: `rm ~/.local/bin/grok-bot-update ~/.config/systemd/user/grok-bot-update.service ~/.config/systemd/user/grok-bot-update.timer` og `systemctl --user daemon-reload`. Gå tilbake til forrige appversjon (etter at appen er lukket): `cd ~/Applications && mv grok-bot grok-bot-new && mv grok-bot-1.3.0 grok-bot`, og sett `X-AppImage-Version=1.3.0` i `~/.local/share/applications/grok-bot.desktop` (eller kopier tilbake `grok-bot.desktop.1.3.0.bak`). Manuell sjekk: `grok-bot-update --check`.
+
+## 2026-12-03 13:35 — Waydroid-filer lesbare uten sudo på lab-FP5 (Kristian t1301u/t1302u: «jeg vil gjerne ha tilgang til filene uten sudo»)
+
+**Hvorfor:** Waydroids delte lagring ligger i `~/.local/share/waydroid/data/media/0` og eies av Android-uid/gid 1023 med modus 770, så brukeren `fp5` fikk «Permission denied» og måtte bruke `run0` for å hente f.eks. en fil fra Downloads. Det finnes ingen `sudo` på BengalOS.
+
+**Endring (run0, kun ACL-er, ingen eierskap/modus endret):** Gav brukeren `fp5` (uid 60434) skrivebeskyttet tilgang: `setfacl -m u:60434:--x data/media` (kun gjennomgang), `setfacl -R -m u:60434:rX data/media/0` og standard-ACL `d:u:60434:rX` på alle mapper under `media/0`, slik at nye filer og mapper Android lager også blir lesbare. Ingen skrivetilgang. Ingen tjenester startet på nytt, Waydroid ikke rørt. I tillegg symlenken `~/Waydroid` → `~/.local/share/waydroid/data/media/0`.
+
+**Kontroll 13:35:** `ls ~/Waydroid/Download` fungerer som `fp5` uten run0; `touch` gir «Permission denied» (skrivebeskyttet som tiltenkt). Merk: `F-Droid.apk` fikk x-bit via `rX` (harmløst).
+
+**Bør sjekkes:** at tilgangen overlever neste Waydroid-restart/omstart, og at nye filer fra Android får standard-ACL-en.
+
+**Backup:** `~/.local/share/waydroid-media-acl.backup` (utdata fra `getfacl -R -p` på `media`). Tilbake: `run0 sh -c 'cd /home/fp5/.local/share/waydroid/data/media && setfacl -R -x u:60434 . && setfacl -R -k . && rm -f ~/Waydroid'` (`-x` fjerner fp5-oppføringen, `-k` fjerner standard-ACL-en for fp5), eller full gjenoppretting: `cd /home/fp5/.local/share/waydroid/data/media && run0 setfacl --restore=/home/fp5/.local/share/waydroid-media-acl.backup`.
