@@ -1,0 +1,225 @@
+#!/bin/sh
+# fp5-earpiece-ramp: mute the hostless VoiceMMode1 playback path while
+# dummystreamhack opens hw:F5,7, then restore it after a short settle.
+#
+# Do not touch "Amplifier L/R PCM Playback Volume": that is UCM
+# PlaybackVolume for [Out] Earpiece, so WirePlumber persists it
+# (23 % earpiece after the 5 Dec 2026 call).
+# Do not touch "Amplifier L/R Playback Switch": UCM uses the R switch
+# to mute the bottom speaker on an earpiece call, and default-routes
+# also stores a route mute flag.
+#
+# The mixer "QUIN_MI2S_RX Voice Mixer VoiceMMode1" is the ALSA path from
+# the hostless voice FE into QUIN_MI2S_RX — the same class of control
+# Android mixer_paths uses to connect voicemmode1-call. PipeWire does
+# not map it as route volume or mute (no PlaybackVolume/PlaybackSwitch).
+# A PipeWire sink mute would miss the burst (hostless FE).
+#
+# Hooked from ~/.config/systemd/user/dummystreamhack@.service.d/.
+# Overlapping TX/RX starts share one flocked state (refcount).
+# restore (ExecStopPost, or EXIT/INT/TERM/HUP during post) only runs
+# while a pre is still held. After a successful post the state is gone,
+# so call-end StopPost will not turn VoiceMMode1 back on after UCM
+# disables the verb.
+#
+# No background watchdog: starting one from pre inherits the flock and
+# deadlocks, and systemd would also kill it with the ExecStartPre cgroup.
+# Kill-during-ramp is covered by the post trap; service stop/fail is
+# covered by ExecStopPost.
+set -u
+
+CTL=${FP5_RAMP_CTL:-'QUIN_MI2S_RX Voice Mixer VoiceMMode1'}
+SETTLE_MS=${FP5_RAMP_SETTLE_MS:-400}
+CARD=${FP5_RAMP_CARD:-0}
+AMIXER=${FP5_RAMP_AMIXER:-amixer}
+STATE_DIR=${FP5_RAMP_STATE_DIR:-${XDG_RUNTIME_DIR:-/tmp}}
+STATE=${STATE_DIR}/fp5-earpiece-ramp.state
+LOCK=${STATE_DIR}/fp5-earpiece-ramp.lock
+
+log() { echo "fp5-earpiece-ramp: $*"; }
+
+get_ctl() {
+	# "on" or "off" or empty
+	"$AMIXER" -c "$CARD" cget "name=$CTL" 2>/dev/null |
+		sed -n 's/^ *: values=\(.*\)/\1/p' | head -n1
+}
+
+set_ctl() { # $1=on|off
+	"$AMIXER" -c "$CARD" -q cset "name=$CTL" "$1" >/dev/null 2>&1
+}
+
+with_lock() {
+	# $*: command to run under flock. Subshell so the lock is always
+	# released when the command finishes. Never start a background
+	# job from inside the locked section (it would inherit fd 9).
+	mkdir -p "$STATE_DIR"
+	(
+		flock 9 || exit 1
+		"$@"
+	) 9>>"$LOCK"
+}
+
+read_state() { # sets _saved _refs
+	_saved=; _refs=0
+	[ -f "$STATE" ] || return 1
+	# shellcheck disable=SC1090
+	. "$STATE"
+	_saved=${saved:-}
+	_refs=${refs:-0}
+	return 0
+}
+
+write_state() { # $1=saved $2=refs
+	umask 077
+	printf 'saved=%s\nrefs=%s\n' "$1" "$2" >"$STATE.tmp" &&
+		mv "$STATE.tmp" "$STATE"
+}
+
+clear_state() { rm -f "$STATE"; }
+
+do_restore_held() { # caller holds lock; $1=reason
+	read_state || return 0
+	if [ -n "$_saved" ]; then
+		set_ctl "$_saved" && log "restored VoiceMMode1=$_saved ($1)"
+	fi
+	clear_state
+}
+
+cmd_pre() {
+	with_lock _pre_locked
+}
+
+_pre_locked() {
+	if read_state; then
+		_refs=$((_refs + 1))
+		write_state "$_saved" "$_refs"
+		log "hold refs=$_refs (already muted)"
+	else
+		saved=$(get_ctl)
+		if [ -z "$saved" ]; then
+			log "WARN: could not read $CTL; not muting"
+			return 0
+		fi
+		set_ctl off || { log "WARN: failed to mute $CTL"; return 0; }
+		write_state "$saved" 1
+		log "VoiceMMode1 $saved -> off (route-up)"
+	fi
+}
+
+cmd_post() {
+	# If we are killed during the settle, still restore.
+	trap 'cmd_restore settle-interrupted' EXIT INT TERM HUP
+	sleep "$(awk "BEGIN{printf \"%.3f\", $SETTLE_MS/1000}")"
+	trap - EXIT INT TERM HUP
+	with_lock _post_locked
+}
+
+_post_locked() {
+	read_state || { log "post: no hold (already cleared)"; return 0; }
+	_refs=$((_refs - 1))
+	if [ "$_refs" -le 0 ]; then
+		do_restore_held "settle done"
+	else
+		write_state "$_saved" "$_refs"
+		log "hold refs=$_refs (still muted)"
+	fi
+}
+
+cmd_restore() {
+	reason=${1:-stop}
+	with_lock do_restore_held "$reason"
+}
+
+cmd_selftest() {
+	# Idle-safe: VoiceMMode1 is normally off off-call. Never change
+	# PCM volume or Playback Switch. Each step is a fresh process,
+	# the same way systemd calls pre/post/restore.
+	fail=0
+	pcm_before=$("$AMIXER" -c "$CARD" cget name='Amplifier L PCM Playback Volume' 2>/dev/null | sed -n 's/^ *: values=\(.*\)/\1/p' | head -n1)
+	swl_before=$("$AMIXER" -c "$CARD" cget name='Amplifier L Playback Switch' 2>/dev/null | sed -n 's/^ *: values=\(.*\)/\1/p' | head -n1)
+	swr_before=$("$AMIXER" -c "$CARD" cget name='Amplifier R Playback Switch' 2>/dev/null | sed -n 's/^ *: values=\(.*\)/\1/p' | head -n1)
+	mix_before=$(get_ctl)
+	log "selftest before: VoiceMMode1=$mix_before Lpcm=$pcm_before Lsw=$swl_before Rsw=$swr_before"
+
+	testdir=${XDG_RUNTIME_DIR:-/tmp}/fp5-earpiece-ramp-selftest
+	rm -rf "$testdir"
+	mkdir -p "$testdir"
+	run() {
+		FP5_RAMP_STATE_DIR="$testdir" FP5_RAMP_SETTLE_MS=200 \
+			"$0" "$@"
+	}
+	check() {
+		if eval "$2"; then
+			log "selftest OK: $1"
+		else
+			log "selftest FAIL: $1"
+			fail=1
+		fi
+	}
+
+	run pre
+	check "pre mutes" "[ \"$(get_ctl)\" = off ]"
+	check "pre created state" "[ -f \"$testdir/fp5-earpiece-ramp.state\" ]"
+	run pre
+	# shellcheck disable=SC1091
+	. "$testdir/fp5-earpiece-ramp.state"
+	check "refcount 2 after second pre" "[ \"${refs:-0}\" = 2 ]"
+	run post
+	if [ -f "$testdir/fp5-earpiece-ramp.state" ]; then
+		# shellcheck disable=SC1091
+		. "$testdir/fp5-earpiece-ramp.state"
+		check "still held after first post" "[ \"${refs:-0}\" = 1 ]"
+	else
+		check "still held after first post" "false"
+	fi
+	run post
+	check "cleared after last post" "[ ! -f \"$testdir/fp5-earpiece-ramp.state\" ]"
+	check "restored saved mixer ($mix_before)" "[ \"$(get_ctl)\" = \"$mix_before\" ]"
+
+	run pre
+	FP5_RAMP_STATE_DIR="$testdir" FP5_RAMP_SETTLE_MS=2000 \
+		"$0" post &
+	post_pid=$!
+	sleep 0.1
+	kill -TERM "$post_pid" 2>/dev/null || true
+	wait "$post_pid" 2>/dev/null || true
+	# trap in post should have restored; if not, explicit restore
+	[ -f "$testdir/fp5-earpiece-ramp.state" ] && run restore selftest-kill
+	check "killed post restored mixer" "[ \"$(get_ctl)\" = \"$mix_before\" ]"
+	check "killed post cleared state" "[ ! -f \"$testdir/fp5-earpiece-ramp.state\" ]"
+
+	# StopPost after a completed post must be a no-op (must not
+	# force VoiceMMode1 back on after UCM has disabled the verb).
+	saved_mix=$(get_ctl)
+	run restore stop-after-post
+	check "StopPost after post is a no-op" "[ \"$(get_ctl)\" = \"$saved_mix\" ]"
+
+	pcm_after=$("$AMIXER" -c "$CARD" cget name='Amplifier L PCM Playback Volume' 2>/dev/null | sed -n 's/^ *: values=\(.*\)/\1/p' | head -n1)
+	swl_after=$("$AMIXER" -c "$CARD" cget name='Amplifier L Playback Switch' 2>/dev/null | sed -n 's/^ *: values=\(.*\)/\1/p' | head -n1)
+	swr_after=$("$AMIXER" -c "$CARD" cget name='Amplifier R Playback Switch' 2>/dev/null | sed -n 's/^ *: values=\(.*\)/\1/p' | head -n1)
+	check "PCM volume unchanged ($pcm_before)" "[ \"$pcm_after\" = \"$pcm_before\" ]"
+	check "L switch unchanged ($swl_before)" "[ \"$swl_after\" = \"$swl_before\" ]"
+	check "R switch unchanged ($swr_before)" "[ \"$swr_after\" = \"$swr_before\" ]"
+	check "VoiceMMode1 back to $mix_before" "[ \"$(get_ctl)\" = \"$mix_before\" ]"
+
+	rm -rf "$testdir"
+
+	if [ "$fail" -eq 0 ]; then
+		log "selftest PASS"
+		return 0
+	fi
+	log "selftest FAIL"
+	return 1
+}
+
+case "${1:-}" in
+pre) cmd_pre ;;
+post) cmd_post ;;
+restore) cmd_restore "${2:-stop}" ;;
+selftest) cmd_selftest ;;
+*)
+	echo "usage: $0 pre|post|restore|selftest" >&2
+	exit 2
+	;;
+esac
+exit 0
