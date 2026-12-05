@@ -170,14 +170,14 @@ phosh, and gnome-calls are printed as `SKIP` on that profile. Forgetting
 
 ## Counts
 
-81 items, 53 required.
+82 items, 54 required.
 
 | Scope | Items | Required |
 |---|---:|---:|
 | sysext | 10 | 9 |
 | image | 6 | 4 |
 | version-conditional | 1 | 1 |
-| on-device | 64 | 39 |
+| on-device | 65 | 40 |
 
 ## Phone on 26 Nov 2026
 
@@ -515,6 +515,19 @@ is absent from the raw set.
 - **Phone 2026-11-30:** present (installed 16:37 Europe/Oslo)
 - **Check:** The staged module contains `headset-head-unit-cvsd` and `TRANSPORT_WAIT_MS`. sha256 prefix `3ffab64d` is last_known and only warns.
 - **Note:** Gates the staged module only. oot hashes were not changed.
+
+### `call-risk-hardening`
+
+- **Name:** Call-risk hardening (ring on phone, HFP after answer, CS speakerphone, car-lost handset, call-health)
+- **Why:** 1 Dec 2026 risk analysis of calls with the Tesla: ringtone into a fresh SCO sink, CS calls routed to a silent car, no fallback when the car link drops mid-call, steering-wheel volume overridden, wrong HFP device with headphones, `AT+CHLD=0` ending the active call, silent profile after a missed 07:00, SIM lock or VoLTE loss unnoticed.
+- **Branch / commit:** `fix/call-risk-hardening` `5baddc3b`
+- **Where:** staged bridge + `fp5_hfp_audio.py` in `${HOME}/.local/share/fp5-hfp-staging-speaker-floor/`; WirePlumber hook `${HOME}/.local/share/wireplumber/scripts/fp5/ring-to-speaker.lua` + `wireplumber.conf.d/62-fp5-ring-to-speaker.conf`; `${HOME}/.local/bin/fp5-call-health`, `fp5-resume-check`; user units `fp5-call-health.timer`, `fp5-resume-check.service`
+- **Upstreamable:** no. Local Tesla/imsd call behaviour and phone health checks.
+- **Scope:** on-device (checked by --online, and by --all-scopes)
+- **Required:** yes
+- **Phone 2026-12-01:** present
+- **Check:** (1) staged bridge contains `def car_audio_wanted` and `cs_calls_changed` (prefix `a3722a5b` last_known). (2) staged audio module contains `POLL_EVENT_MS`, `def pick_car`, `def _car_lost` (prefix `82127c84` last_known). (3) the Lua hook and (4) its conf.d file exist with the expected text. (5) `fp5-call-health` is executable (prefix `5823e34d` last_known). (6) `fp5-call-health.timer` and (7) `fp5-resume-check.service` are enabled.
+- **Note:** The WirePlumber hook is an optional feature and loads at the next WirePlumber start (reboot). Rollback: `sh ~/.local/state/fp5-call-risk/backup-<ts>/rollback.sh`.
 
 ### `earpiece-route-ramp`
 

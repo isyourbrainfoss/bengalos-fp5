@@ -1023,6 +1023,53 @@ items:
           - "TRANSPORT_WAIT_MS"
         last_known_sha256_prefix: "3ffab64d"
 
+  - id: call-risk-hardening
+    name: "Call-risk hardening (ring on phone, HFP after answer, CS speakerphone, car-lost handset, call-health)"
+    why: "1 Dec 2026 risk analysis of calls with the Tesla: ringtone into a fresh SCO sink, CS calls routed to a silent car, no fallback when the car link drops mid-call, steering-wheel volume overridden, wrong HFP device with headphones, CHLD=0 ending the active call, silent profile after missed 07:00, SIM lock / VoLTE loss unnoticed."
+    branch: "fix/call-risk-hardening"
+    commit: "5baddc3b"
+    where: "${HOME}/.local/share/fp5-hfp-staging-speaker-floor/{fp5-hfp-modem-bridge,fp5_hfp_audio.py}; ${HOME}/.local/share/wireplumber/scripts/fp5/ring-to-speaker.lua + wireplumber.conf.d/62-fp5-ring-to-speaker.conf; ${HOME}/.local/bin/fp5-call-health, fp5-resume-check; user units fp5-call-health.timer, fp5-resume-check.service"
+    upstreamable: no
+    upstreamable_reason: "Local Tesla/imsd call behaviour and phone health checks."
+    scope: on-device
+    required: true
+    status_on_phone_20261201: present
+    note: "Installed 1 Dec 2026 (Europe/Oslo) with audio/call-risk-install/install.sh. Bridge restarted (idle). The WirePlumber hook loads at the next WirePlumber start (reboot). Rollback: sh ~/.local/state/fp5-call-risk/backup-<ts>/rollback.sh."
+    checks:
+      - kind: text
+        path: "${HOME}/.local/share/fp5-hfp-staging-speaker-floor/fp5-hfp-modem-bridge"
+        contains:
+          - "def car_audio_wanted"
+          - "cs_calls_changed"
+        last_known_sha256_prefix: "a3722a5b"
+      - kind: text
+        path: "${HOME}/.local/share/fp5-hfp-staging-speaker-floor/fp5_hfp_audio.py"
+        contains:
+          - "POLL_EVENT_MS"
+          - "def pick_car"
+          - "def _car_lost"
+        last_known_sha256_prefix: "82127c84"
+      - kind: text
+        path: "${HOME}/.local/share/wireplumber/scripts/fp5/ring-to-speaker.lua"
+        contains:
+          - "fp5/ring-to-speaker"
+      - kind: text
+        path: "${HOME}/.config/wireplumber/wireplumber.conf.d/62-fp5-ring-to-speaker.conf"
+        contains:
+          - "custom.fp5-ring-to-speaker = optional"
+      - kind: exists
+        path: "${HOME}/.local/bin/fp5-call-health"
+        executable: true
+        last_known_sha256_prefix: "5823e34d"
+      - kind: unit
+        name: fp5-call-health.timer
+        user: true
+        state: enabled
+      - kind: unit
+        name: fp5-resume-check.service
+        user: true
+        state: enabled
+
   - id: earpiece-route-ramp
     name: "Earpiece amp lowered while hostless voice FE opens"
     why: "On the 30 Nov 14:49 handset call, dummystreamhack opened hw:F5,7 into an unmuted earpiece. VoiceMMode1 is hostless ALSA, so the PipeWire sink mute would miss the burst."
