@@ -1,17 +1,19 @@
+> **Historical plan, 27 Oct 2026.** Spare microSD, RAM-booted U-Boot, Nura left on `boot_b`. That is not the installed phone. BengalOS has been on the internal UFS since 14 Nov 2026. Boot, updates, revert, and the standing flash rules are in [install.md](install.md). The qbootctl ban and the explicit `_b` partition rule below still apply. The other present-tense lines in READ THIS FIRST describe 27 Oct 2026.
+
 > **qbootctl: never, not even `-m`.** The Nura FP5 wiki says it does not work and WILL BRICK the device when it switches slots, and recovery needs EDL at a Fairphone repair centre ([Nura wiki FP5](https://wiki.nura.eco/wiki/Fairphone_5_(fairphone-fp5)), [qbootctl#4](https://github.com/linux-msm/qbootctl/issues/4)). Switch slots with fastboot only: `fastboot --set-active=b` + `fastboot getvar current-slot`.
 
-# Fairphone 5: BengalOS test, flash and revert runbook (NOT EXECUTED)
+# Fairphone 5: BengalOS test, flash and revert runbook (historical, 27 Oct 2026)
 
 > ## ⚠️ READ THIS FIRST ⚠️
-> - **Nothing in this file has been run.** Every write step needs the owner's explicit OK, step by step.
+> - **As written on 27 Oct 2026, nothing in this file had been run.** It is not the procedure that installed the phone. Every write step still needs the owner's explicit OK, step by step.
 > - **Never run `qbootctl`, in any form, on the phone or the host.** It can brick the FP5 (linux-msm/qbootctl#4). Recovery needs EDL, which only the Fairphone repair center can do. The BengalOS FP5 image has qbootctl **removed** (empty stub package, unit masked to /dev/null).
 > - **Always type an explicit `_b` partition name.** Never `fastboot flash boot`, never `--slot`, never `flashall`/`update`/`-w`. `unlock_critical` is ON, so fastboot will **not** stop a wrong partition name.
-> - **Never touch:** any `*_a` partition, `vbmeta_b`, `abl_b`/`xbl*`/other `*_b` firmware, `persist`, `fpconfig_persist`, `fpconfig`, `modemst1/2`, `fsg`, `fsc`, `devinfo`, `frp`, `misc`, `super`, `metadata`, `userdata`.
+> - **27 Oct 2026, do not touch:** any `*_a` partition, `vbmeta_b`, `abl_b`/`xbl*`/other `*_b` firmware, `persist`, `fpconfig_persist`, `fpconfig`, `modemst1/2`, `fsg`, `fsc`, `devinfo`, `frp`, `misc`, `super`, `metadata`, `userdata`. The current rule is in [install.md](install.md): explicit `_b` names, and an owner yes before any `boot`/`dtbo` flash or `userdata` erase.
 > - **Never relock** (`flashing lock`/`lock_critical`). **Never** run Fairphone's `flash_fp5_factory.sh`.
 > - **Slot switches only via `fastboot --set-active=a|b`** (allowed by the owner).
 > - ABL behaviour below comes from the Qualcomm reference ABL source. **It is UNVERIFIED for Fairphone's ABL build.** Start with the read-only baseline (step 1).
-> - **Use a SPARE microSD card for BengalOS.** Nura's root is on the current microSD. Writing BengalOS onto it destroys Nura.
-> - Known-good revert image for `boot_b`: **`boot-v2-2645ea09.img`**, sha256 `2645ea09efe97892b3d9e74ed60ef4f47b55b500e29a8216f272c0011cdd396e`, 28360704 bytes (desk: `<desk>/fp5/artifacts/kernel-7.2.9-fp5-v4-usb-20261024/phone/boot-v2-2645ea09.img`).
+> - **As of 27 Oct 2026, use a spare microSD.** Nura's root was on the microSD then. Writing BengalOS onto that card would have destroyed Nura. The phone no longer boots that way.
+> - 27 Oct 2026 known-good revert for Nura's `boot_b`: **`boot-v2-2645ea09.img`**, sha256 `2645ea09efe97892b3d9e74ed60ef4f47b55b500e29a8216f272c0011cdd396e`, 28360704 bytes (desk: `<desk>/fp5/artifacts/kernel-7.2.9-fp5-v4-usb-20261024/phone/boot-v2-2645ea09.img`). Current revert is in [install.md](install.md).
 
 Written 2026-10-27 (Europe/Oslo). Based on the handoff `SAFETY.md` (desk), `01-BOOT.md`, `raw/live/`, and the CodeLinaro ABL source `clo/la/abl/tianocore/edk2` branch `LA.VENDOR.1.0.c25` (commit `630eb15`), which agrees with the SHIFT fork cited in SAFETY.md.
 

@@ -21,7 +21,7 @@ Current images are published with [`feed/sc7280/stage-release.sh`](feed/sc7280/s
 
 Before publish or install, every image and sysext set is checked against the full carried-fixes list and the boot/UKI integrity checks. The list check is [`scripts/check-carried-fixes`](scripts/check-carried-fixes) with profile `daily` and the UKI. The integrity checks require the usr, verity and UKI transfer files to be regular files, the UKI initrd to be adjacent zstd frames, the new UKI name to carry a boot counter, and the previous UKI to be unchanged. A failed gate prints `CHECK_FAILED` and does not upload or apply.
 
-[`docs/flash-runbook.md`](docs/flash-runbook.md), [`docs/prep-plan.md`](docs/prep-plan.md), [`docs/public-prep.md`](docs/public-prep.md) and [`docs/nura-to-bengalos-migration.md`](docs/nura-to-bengalos-migration.md) are the October 2026 bring-up notes. The status above is the state on 5 December 2026.
+[`docs/install.md`](docs/install.md) is how this phone was installed on internal UFS, and how it boots and updates. [`docs/flash-runbook.md`](docs/flash-runbook.md), [`docs/prep-plan.md`](docs/prep-plan.md), [`docs/public-prep.md`](docs/public-prep.md) and [`docs/nura-to-bengalos-migration.md`](docs/nura-to-bengalos-migration.md) are the October 2026 bring-up notes. The status above is the state on 5 December 2026.
 
 ## Carried local changes
 
@@ -80,14 +80,14 @@ Upstream's sc7280 profile is [`device-sc7280`](https://salsa.debian.org/agx/beng
 
 **Do not run `qbootctl` on the FP5. It can brick the phone.** The image patches in [`image/patches/`](image/patches/) remove qbootctl entirely for this reason.
 See the [Fairphone 5 page on the Nura wiki](https://wiki.nura.eco/wiki/Fairphone_5_(fairphone-fp5)) and [linux-msm/qbootctl#4](https://github.com/linux-msm/qbootctl/issues/4).
-Slot changes, when done at all, use fastboot, as in [`docs/flash-runbook.md`](docs/flash-runbook.md).
+Slot changes, when done at all, use fastboot with an explicit partition name, and only after an explicit owner yes. See [`docs/install.md`](docs/install.md). The 27 Oct plan is [`docs/flash-runbook.md`](docs/flash-runbook.md).
 
 ## Layout
 
 | Path | Contents |
 |---|---|
 | [`audio/`](audio/) | PipeWire bluez5 patches for car HFP (1.6.11 and 1.6.12), the overlay build record, and `fp5-hfp-spa-guard`. |
-| [`docs/`](docs/) | Flash runbook, October bring-up notes, fingerprint prep, and [`docs/CARRIED-FIXES.md`](docs/CARRIED-FIXES.md). |
+| [`docs/`](docs/) | [`docs/install.md`](docs/install.md) (internal UFS install), the October flash runbook and bring-up notes, fingerprint prep, and [`docs/CARRIED-FIXES.md`](docs/CARRIED-FIXES.md). |
 | [`feed/`](feed/) | `fp5-feed` publishing: `sc7280/` stages current images, `auto/` is the old sdm845 job, `carried-fixes/` is the manifest and checker, `sysext/carry/` holds the pinned ModemManager and frunk payload. |
 | [`fingerprint/`](fingerprint/) | BengalOS port of [fp5-qtee](https://github.com/isyourbrainfoss/fp5-qtee): patches, systemd units, polkit, sysext build, Debian skeleton. |
 | [`firmware/`](firmware/) | droid-juicer config for the FP5. Config only, no firmware blobs. |
