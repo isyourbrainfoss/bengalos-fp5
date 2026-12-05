@@ -1113,17 +1113,17 @@ are absent.
 
 ### `modem-ps-watchdog`
 
-- **Name:** Modem packet-service watchdog (+ IMS release when WWAN is turned off, RAT log)
-- **Why:** 28 Nov: modem registered home but packet service stayed detached (QMI Internal on attach), no data until reboot. Power-cycles the modem only in that state, never on poor coverage. 5 Dec: also journals access-technology (`gsm`/`umts`/`lte`/`5gnr`) and registration-state changes from the same `mmcli -K` poll; no behaviour change.
-- **Branch / commit:** `fix/mobile-data-recovery` `7beb877`
+- **Name:** Modem packet-service watchdog (+ IMS release when WWAN is turned off, RAT log, 2G+hotspot nudge)
+- **Why:** 28 Nov: modem registered home but packet service stayed detached (QMI Internal on attach), no data until reboot. Power-cycles the modem only in that state, never on poor coverage. 5 Dec: also journals access-technology (`gsm`/`umts`/`lte`/`5gnr`) and registration-state changes from the same `mmcli -K` poll; no behaviour change. 5 Dec (Kristian, driving): when only gsm/umts is reported with the car hotspot (AP mode) active and no call for 20 s, runs mmcli --3gpp-register-home (never a power cycle, mode change or data toggle), backoff 60/120/240 s, max 6/h. 5 Dec (Kristian, driving): when only gsm/umts is reported with the car hotspot (AP mode) active and no call for 20 s, runs mmcli --3gpp-register-home (never a power cycle, mode change or data toggle), backoff 60/120/240 s, max 6/h.
+- **Branch / commit:** `fix/mobile-data-recovery` `eb7d8f6`
 - **Where:** `/var/lib/fp5-oot/modem-watchdog/fp5-modem-ps-watchdog` and `/etc/systemd/system/fp5-modem-ps-watchdog.service`
 - **Upstreamable:** later. Drop it if the root cause is fixed upstream or in firmware.
 - **Scope:** on-device (checked by --online, and by --all-scopes)
 - **Required:** yes
 - **Phone 2026-11-26:** missing (not installed until «nå»)
-- **Phone 2026-12-05:** 28 Nov binary still live; RAT-log update staged at `/home/fp5/fp5-mdr-rat-log/`, install pending `run0` (polkit auth failed 11:42 Europe/Oslo).
-- **Check:** (1) The script is executable with exact sha256 `33a3a0bc…058a`. (2) The unit contains the `ExecStart` for that path and `Documentation=` as the repo URL only, exact sha256 `56248384…42a0`. (3) The system unit is enabled.
-- **Note:** Lives in `/var` and `/etc`, so an A/B usr update keeps it. Rate limit state: `/var/lib/fp5-modem-watchdog/cycles.json`. Incremental install: `run0 sh /home/fp5/fp5-mdr-rat-log/update-watchdog.sh --apply`. Rollback: `/var/lib/fp5-backup/20261205-modem-rat-log/<ts>/rollback.sh` (restores the previous binary and restarts only this service). Until that `run0` succeeds, the 28 Nov hashes (`86d3f89e…8d1f` / `e3c13e0b…2257`) are live and this exact-hash check fails by design.
+- **Phone 2026-12-05:** RAT-log binary (`33a3a0bc…`) installed 12:17 Europe/Oslo; the 2G+hotspot nudge binary (`4f4bfd2c…dcaa`) is staged at `/home/fp5/fp5-mdr-rat-log/` until its `run0` lands. fp5-health guard copy synced to the new hashes.
+- **Check:** (1) The script is executable with exact sha256 `4f4bfd2c…dcaa`. (2) The unit contains the `ExecStart` for that path and `Documentation=` as the repo URL only, exact sha256 `56248384…42a0`. (3) The system unit is enabled.
+- **Note:** Lives in `/var` and `/etc`, so an A/B usr update keeps it. Rate limit state: `/var/lib/fp5-modem-watchdog/cycles.json`. Incremental install: `run0 sh /home/fp5/fp5-mdr-rat-log/update-watchdog.sh --apply`. Rollback: `/var/lib/fp5-backup/20261205-modem-2g-nudge/<ts>/rollback.sh` (restores the previous binary and restarts only this service). Until that `run0` succeeds, the 28 Nov hashes (`86d3f89e…8d1f` / `e3c13e0b…2257`) are live and this exact-hash check fails by design.
 
 ### `bt-resume-recovery`
 
