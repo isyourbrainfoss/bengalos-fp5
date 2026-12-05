@@ -520,7 +520,7 @@ is absent from the raw set.
 
 - **Name:** Earpiece VoiceMMode1 mixer muted while hostless voice FE opens
 - **Why:** On the 30 Nov 14:49 handset call, dummystreamhack opened hw:F5,7 into an unmuted earpiece. VoiceMMode1 is hostless ALSA, so a PipeWire sink mute would miss the burst. The first ramp zeroed `Amplifier L PCM Playback Volume` (UCM PlaybackVolume for `[Out] Earpiece`); WirePlumber persisted that and the 5 Dec 2026 earpiece call came up at 23 %.
-- **Branch / commit:** `fix/earpiece-route-ramp` `40167956`
+- **Branch / commit:** `fix/earpiece-route-ramp-voicemmode1` `40167956`
 - **Where:** `${HOME}/.local/share/fp5-earpiece-ramp/fp5-earpiece-ramp` and `${HOME}/.config/systemd/user/dummystreamhack@.service.d/fp5-earpiece-ramp.conf`. Sources: `audio/earpiece-route-ramp/`.
 - **Upstreamable:** no. Local dummystreamhack user-unit wrapper.
 - **Scope:** on-device (checked by --online, and by --all-scopes)
