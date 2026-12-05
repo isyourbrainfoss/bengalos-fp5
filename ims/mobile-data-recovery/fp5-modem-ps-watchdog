@@ -42,6 +42,20 @@ and every 3GPP registration-state change, plus the current RAT once at startup.
 Each line has tech, registration, packet-service, signal % and WWAN state. The
 words come from the same `mmcli -K` poll already used for the decision loop;
 no extra mmcli calls and no change to when a cycle runs.
+
+Third duty (6 Dec, 2G + hotspot nudge): in the car the modem can camp on 2G/3G for
+minutes after a coverage hole although LTE/5G is back. When the access technology
+is only gsm/umts (no lte/5gnr), the modem is registered home/roaming, mobile data is
+on, NetworkManager has an active Wi-Fi connection in access-point mode (the car
+hotspot) and no call is active, all continuously for NUDGE_ARM_S (20 s), it runs
+the least disruptive standard re-registration, `mmcli -m any --3gpp-register-home`
+(ModemManager automatic network selection). It NEVER power-cycles the modem,
+changes allowed modes or RAT, or toggles mobile data. Backoff while still on 2G:
+next nudge after 60, 120, 240 s, then every 240 s, at most NUDGE_MAX_PER_HOUR per
+hour. The backoff resets when lte/5gnr returns or the hotspot stops. Each nudge and
+its outcome (improved / no change after NUDGE_VERIFY_S) is journaled as a `rat:`
+line. While in the 2G+hotspot state the poll is NUDGE_POLL_S (5 s) instead of 15 s.
+Without a hotspot, on lte/5gnr, or with an unknown call state it does nothing.
 Test: python3 -m unittest discover -s tests
 """
 import json
@@ -62,6 +76,12 @@ CFG = {
     "RESUME_GRACE_S": 60.0,
     "IMS_RELEASE_S": 20.0,
     "VERIFY_S": 90.0,
+    "NUDGE": True,
+    "NUDGE_ARM_S": 20.0,
+    "NUDGE_BACKOFF_S": "60,120,240",
+    "NUDGE_MAX_PER_HOUR": 6,
+    "NUDGE_VERIFY_S": 60.0,
+    "NUDGE_POLL_S": 5.0,
     "DRY_RUN": False,
     "STATE_DIR": "/var/lib/fp5-modem-watchdog",
     "MMCLI": "mmcli",
@@ -168,6 +188,145 @@ def log_rat_if_changed(w, snap, wwan=None, force=False):
     log(format_rat(snap, wwan))
     w.last_rat = key
     return True
+
+
+HI_RATS = ("lte", "5gnr")
+LO_RATS = ("gsm", "umts")
+
+
+def is_low_rat_only(snap):
+    """True when the modem reports at least one tech and all of them are gsm/umts."""
+    if snap is None:
+        return False
+    tech = tuple(snap.get("tech") or ())
+    return bool(tech) and all(t in LO_RATS for t in tech)
+
+
+def has_hi_rat(snap):
+    return snap is not None and any(t in HI_RATS for t in (snap.get("tech") or ()))
+
+
+def hotspot_active():
+    """True: an active Wi-Fi connection in access-point mode (the car hotspot).
+    False: known none. None: NetworkManager lookup failed (never nudge on unknown)."""
+    rc, out = run([CFG["NMCLI"], "-t", "-f", "TYPE,STATE,CON-UUID", "device"], 10)
+    if rc != 0:
+        return None
+    for line in out.splitlines():
+        f = line.split(":")
+        if len(f) < 3 or f[0] != "wifi" or f[1] != "connected" or not f[2]:
+            continue
+        rc, mode = run([CFG["NMCLI"], "-g", "802-11-wireless.mode", "connection", "show", "uuid", f[2]], 10)
+        if rc != 0:
+            return None
+        if mode.strip() == "ap":
+            return True
+    return False
+
+
+def parse_backoff(s):
+    out = []
+    for part in str(s).split(","):
+        part = part.strip()
+        if part:
+            try:
+                out.append(float(part))
+            except ValueError:
+                pass
+    return out or [60.0, 120.0, 240.0]
+
+
+class Nudger:
+    """2G + hotspot re-registration policy. Pure logic: all time and inputs are passed in."""
+
+    def __init__(self, arm_s, backoff, per_hour, verify_s):
+        self.arm_s, self.backoff, self.per_hour, self.verify_s = arm_s, list(backoff), per_hour, verify_s
+        self.times = []          # monotonic times of nudges in the last hour (survives episode resets)
+        self.pending = None      # (n, t0) of the nudge whose outcome is still open
+        self._prev = None
+        self._reset()
+
+    def _reset(self):
+        self.since = None
+        self.last = None
+        self.count = 0
+        self.fast = False        # True while 2G + hotspot: the caller polls faster
+        self.announced = False
+        self.capped = False
+
+    def delay(self):
+        return self.backoff[min(max(self.count - 1, 0), len(self.backoff) - 1)]
+
+    def step(self, snap, wwan, hotspot, call, mono, resume_until):
+        """Returns (action, note). action is None or "nudge". Resets backoff on lte/5gnr or hotspot off."""
+        if has_hi_rat(snap) or hotspot is False:
+            self._reset()
+            return None, None
+        low = is_low_rat_only(snap)
+        self.fast = bool(low and hotspot is True)
+        armed = (low and snap["state"] in ACT_STATES and snap["reg"] in REG_OK
+                 and wwan is True and hotspot is True and call is False and mono >= resume_until)
+        if not armed:
+            self.since = None     # continuity broken: pause, keep the backoff
+            return None, None
+        note = None
+        if self.since is None:
+            self.since = mono
+            if not self.announced:
+                self.announced = True
+                note = "2g+hotspot armed: re-register after %ds if still on gsm/umts" % self.arm_s
+        if mono - self.since < self.arm_s:
+            return None, note
+        if self.last is not None and mono - self.last < self.delay():
+            return None, note
+        self.times = [x for x in self.times if mono - x < 3600]
+        if len(self.times) >= self.per_hour:
+            if not self.capped:
+                self.capped = True
+                return None, "nudge limit %d/h reached, waiting" % self.per_hour
+            return None, note
+        self.capped = False
+        self._prev = (self.last, self.count)
+        self.times.append(mono)
+        self.last = mono
+        self.count += 1
+        return "nudge", None
+
+    def undo(self):
+        """The nudge slot was not used (a power cycle ran in the same poll)."""
+        if self._prev is not None and self.times:
+            self.times.pop()
+            self.last, self.count = self._prev
+            self._prev = None
+
+    def started(self, mono):
+        self.pending = (self.count, mono)
+
+    def outcome(self, snap, mono):
+        """Message for the result of the last nudge, once, or None."""
+        if self.pending is None:
+            return None
+        n, t0 = self.pending
+        if has_hi_rat(snap):
+            self.pending = None
+            return "nudge %d outcome: improved tech=%s after %ds" % (n, ",".join(snap["tech"]), mono - t0)
+        if mono - t0 >= self.verify_s:
+            self.pending = None
+            tech = ",".join(snap.get("tech") or ()) if snap else "?"
+            return "nudge %d outcome: no change after %ds (tech=%s)" % (n, mono - t0, tech or "none")
+        return None
+
+
+def do_nudge(snap, n):
+    """Standard ModemManager re-registration (automatic network). Never a power cycle."""
+    sig = "%d%%" % snap["signal"] if snap.get("signal") is not None else "?"
+    tech = ",".join(snap.get("tech") or ())
+    if CFG["DRY_RUN"]:
+        log("rat: nudge %d: 2g+hotspot tech=%s signal=%s: DRY-RUN would run mmcli --3gpp-register-home" % (n, tech, sig))
+        return 0
+    rc, _ = run([CFG["MMCLI"], "-m", "any", "--3gpp-register-home"], 60)
+    log("rat: nudge %d: 2g+hotspot tech=%s signal=%s: mmcli --3gpp-register-home rc=%d" % (n, tech, sig, rc))
+    return rc
 
 
 def modem_snapshot():
@@ -468,17 +627,23 @@ def decide_and_act(w, rl, snap, data_on, now_mono, now_wall):
 
 def main():
     w = Watch()
+    nd = Nudger(CFG["NUDGE_ARM_S"], parse_backoff(CFG["NUDGE_BACKOFF_S"]), CFG["NUDGE_MAX_PER_HOUR"],
+                CFG["NUDGE_VERIFY_S"])
     rl = RateLimit(os.path.join(CFG["STATE_DIR"], "cycles.json"), CFG["MIN_GAP_S"], CFG["MAX_PER_HOUR"])
     log("started: detach %ds, errors %d/%ds, min signal %d%%, min gap %ds, max %d/h, dry-run=%s"
         % (CFG["DETACH_S"], CFG["ERR_COUNT"], CFG["ERR_WINDOW_S"], CFG["MIN_SIGNAL"], CFG["MIN_GAP_S"],
            CFG["MAX_PER_HOUR"], CFG["DRY_RUN"]))
+    if CFG["NUDGE"]:
+        log("rat: 2g+hotspot nudge on: arm %ds, backoff %s s, max %d/h, verify %ds, fast poll %ds"
+            % (CFG["NUDGE_ARM_S"], CFG["NUDGE_BACKOFF_S"], CFG["NUDGE_MAX_PER_HOUR"], CFG["NUDGE_VERIFY_S"],
+               CFG["NUDGE_POLL_S"]))
     try:
         log_rat_if_changed(w, modem_snapshot(), wwan_enabled(), force=True)
     except Exception as e:  # never die on a bad snapshot
         log("rat: startup snapshot failed: %s" % type(e).__name__)
     off = boot_offset()
     while True:
-        time.sleep(CFG["POLL_S"])
+        time.sleep(CFG["NUDGE_POLL_S"] if (CFG["NUDGE"] and nd.fast) else CFG["POLL_S"])
         try:
             now_off = boot_offset()
             mono = time.monotonic()
@@ -495,7 +660,22 @@ def main():
                     n = release_ims(snap)
                     log("WWAN off for %ds: %d IMS bearer(s) released" % (CFG["IMS_RELEASE_S"], n))
             data_on = data_enabled() if (snap and snap["ps"] != "attached") else None
-            decide_and_act(w, rl, snap, data_on, mono, time.time())
+            act = decide_and_act(w, rl, snap, data_on, mono, time.time())
+            if CFG["NUDGE"]:
+                msg = nd.outcome(snap, mono)
+                if msg:
+                    log("rat: " + msg)
+                low = is_low_rat_only(snap)
+                hs = hotspot_active() if (snap is not None and not has_hi_rat(snap)) else None
+                call = call_active() if (low and hs is True) else None
+                action, note = nd.step(snap, wwan, hs, call, mono, w.resume_until)
+                if note:
+                    log("rat: " + note)
+                if action == "nudge" and act == "none":
+                    do_nudge(snap, nd.count)
+                    nd.started(time.monotonic())
+                elif action == "nudge":
+                    nd.undo()   # a power cycle just ran: do not consume this slot
         except Exception as e:  # never die on a bad poll
             log("poll error: %s" % type(e).__name__)
 

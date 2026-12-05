@@ -13,12 +13,13 @@ WDDIR=/var/lib/fp5-oot/modem-watchdog
 WD=$WDDIR/fp5-modem-ps-watchdog
 UNIT=/etc/systemd/system/fp5-modem-ps-watchdog.service
 TS=$(date +%Y%m%dT%H%M%S)
-B=/var/lib/fp5-backup/20261205-modem-rat-log
+B=/var/lib/fp5-backup/20261205-modem-2g-nudge
 
 echo "== verify bundle"
 (cd "$HERE" && sha256sum -c SHA256SUMS)
 python3 -c "import sys; compile(open(sys.argv[1]).read(), sys.argv[1], 'exec')" "$HERE/fp5-modem-ps-watchdog"
 grep -q 'log_rat_if_changed' "$HERE/fp5-modem-ps-watchdog" || { echo "bundle watchdog has no RAT log"; exit 1; }
+grep -q 'class Nudger' "$HERE/fp5-modem-ps-watchdog" || { echo "bundle watchdog has no 2G+hotspot nudge"; exit 1; }
 grep -q '^Documentation=https://github.com/isyourbrainfoss/bengalos-fp5$' "$HERE/fp5-modem-ps-watchdog.service" \
   || { echo "bundle unit Documentation= is not a single URL"; exit 1; }
 echo "bundle ok"
@@ -39,7 +40,7 @@ cp -a "$UNIT" "$B/$TS/fp5-modem-ps-watchdog.service.before"
 (cd "$B/$TS" && sha256sum * > SHA256SUMS.before)
 cat > "$B/$TS/rollback.sh" <<RB
 #!/bin/sh
-# Roll back the 5 Dec 2026 RAT-log watchdog update ($TS). Run as root.
+# Roll back the 5 Dec 2026 2G+hotspot nudge watchdog update ($TS). Run as root.
 # Restores the previous binary and unit and restarts only this service.
 set -eu
 install -m 0755 "$B/$TS/fp5-modem-ps-watchdog.before" "$WD"

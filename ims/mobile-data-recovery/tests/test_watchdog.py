@@ -256,5 +256,174 @@ class RatLog(unittest.TestCase):
 
 
 
+def lo(tech=("gsm",), **kw):
+    s = snap(ps="attached", **kw)
+    s["tech"] = tuple(tech)
+    return s
+
+
+def hi(**kw):
+    s = snap(ps="attached", **kw)
+    s["tech"] = ("lte", "5gnr")
+    return s
+
+
+class NudgeTests(unittest.TestCase):
+    def setUp(self):
+        self.n = W.Nudger(20, [60, 120, 240], 6, 60)
+        self.t = 1000.0
+        self.acts = []
+
+    def go(self, s, secs, hotspot=True, call=False, wwan=True, dt=5.0, resume_until=0.0):
+        """Advance in dt steps; record the times (relative) where a nudge fired."""
+        for _ in range(int(secs // dt)):
+            self.t += dt
+            a, _note = self.n.step(s, wwan, hotspot, call, self.t, resume_until)
+            if a == "nudge":
+                self.acts.append(self.t)
+
+    def test_fires_after_20s_only(self):
+        self.go(lo(), 15)
+        self.assertEqual(self.acts, [])
+        self.go(lo(), 10)
+        self.assertEqual(len(self.acts), 1)
+
+    def test_backoff_1_2_4_4(self):
+        self.go(lo(), 20 + 60 + 120 + 240 + 240 + 5)
+        gaps = [b - a for a, b in zip(self.acts, self.acts[1:])]
+        self.assertEqual(len(self.acts), 5)
+        self.assertEqual(gaps, [60, 120, 240, 240])
+
+    def test_hour_cap(self):
+        self.go(lo(), 3600 - 30)
+        self.assertEqual(len(self.acts), 6)
+        self.go(lo(), 600)
+        self.assertGreaterEqual(len(self.acts), 7)   # older ones aged out of the hour
+
+    def test_no_hotspot_never(self):
+        self.go(lo(), 600, hotspot=False)
+        self.go(lo(), 600, hotspot=None)
+        self.assertEqual(self.acts, [])
+
+    def test_lte_or_5g_never_and_resets(self):
+        self.go(lo(), 30)
+        self.assertEqual(len(self.acts), 1)
+        self.go(hi(), 300)
+        self.assertEqual(len(self.acts), 1)
+        self.assertEqual(self.n.count, 0)
+        self.go(lo(), 25)           # a fresh 2G episode starts again at 20 s, backoff reset
+        self.assertEqual(len(self.acts), 2)
+
+    def test_hotspot_stop_resets_backoff(self):
+        self.go(lo(), 30)
+        self.go(lo(), 70)           # second nudge at 60 s gap
+        self.assertEqual(len(self.acts), 2)
+        self.go(lo(), 10, hotspot=False)
+        self.assertEqual(self.n.count, 0)
+        self.go(lo(), 25)
+        self.assertEqual(len(self.acts), 3)
+
+    def test_call_active_or_unknown_blocks_and_restarts_the_20s(self):
+        self.go(lo(), 300, call=True)
+        self.go(lo(), 300, call=None)
+        self.assertEqual(self.acts, [])
+        self.go(lo(), 15)           # the 20 s are continuous: starts only now
+        self.assertEqual(self.acts, [])
+        self.go(lo(), 10)
+        self.assertEqual(len(self.acts), 1)
+
+    def test_interruption_restarts_arm_timer_but_keeps_backoff(self):
+        self.go(lo(), 30)
+        self.assertEqual(len(self.acts), 1)
+        self.go(lo(), 10, call=True)
+        self.go(lo(), 40)           # still inside the 60 s gap after the first nudge
+        self.assertEqual(len(self.acts), 1)
+        self.go(lo(), 30)
+        self.assertEqual(len(self.acts), 2)
+
+    def test_not_registered_wwan_off_or_resume_grace(self):
+        self.go(lo(reg="searching", state="enabled"), 300)
+        self.go(lo(state="locked"), 300)
+        self.go(lo(), 300, wwan=False)
+        self.go(lo(), 300, wwan=None)
+        self.go(lo(), 60, resume_until=self.t + 100)
+        self.assertEqual(self.acts, [])
+
+    def test_umts_counts_and_empty_tech_does_not(self):
+        self.go(lo(tech=("umts",)), 25)
+        self.assertEqual(len(self.acts), 1)
+        self.setUp()
+        s = lo()
+        s["tech"] = ()
+        self.go(s, 300)
+        self.assertEqual(self.acts, [])
+
+    def test_fast_poll_flag(self):
+        self.go(lo(), 5)
+        self.assertTrue(self.n.fast)
+        self.go(lo(), 5, hotspot=False)
+        self.assertFalse(self.n.fast)
+
+    def test_outcome_improved_and_no_change(self):
+        self.go(lo(), 25)
+        self.n.started(self.t)
+        self.assertIsNone(self.n.outcome(lo(), self.t + 10))
+        self.assertIn("improved tech=lte,5gnr after 12s", self.n.outcome(hi(), self.t + 12))
+        self.assertIsNone(self.n.outcome(hi(), self.t + 13))      # reported once
+        self.n.started(self.t)
+        self.assertIn("no change after 60s (tech=gsm)", self.n.outcome(lo(), self.t + 60))
+
+    def test_undo_frees_the_slot(self):
+        self.go(lo(), 25)
+        self.assertEqual(self.n.count, 1)
+        self.n.undo()
+        self.assertEqual((self.n.count, self.n.last, len(self.n.times)), (0, None, 0))
+
+
+class NudgeIO(unittest.TestCase):
+    def setUp(self):
+        self.out = []
+        W.log = self.out.append
+        self.calls = []
+
+        def fake_run(a, t=20):
+            self.calls.append(list(a))
+            if a[1:3] == ["-t", "-f"]:
+                return 0, "wifi:connected:abc-uuid\nwifi-p2p:disconnected:\ngsm:connected:\n"
+            if "802-11-wireless.mode" in a:
+                return 0, self.mode + "\n"
+            return 0, ""
+        W.run = fake_run
+        self.mode = "ap"
+
+    def test_hotspot_detection(self):
+        self.assertTrue(W.hotspot_active())
+        self.mode = "infrastructure"
+        self.assertFalse(W.hotspot_active())
+        self.mode = ""
+        self.assertFalse(W.hotspot_active())
+        W.run = lambda a, t=20: (1, "")
+        self.assertIsNone(W.hotspot_active())
+
+    def test_nudge_runs_only_register_home(self):
+        W.CFG["DRY_RUN"] = False
+        W.do_nudge(lo(), 1)
+        self.assertEqual(self.calls, [["mmcli", "-m", "any", "--3gpp-register-home"]])
+        self.assertIn("rat: nudge 1: 2g+hotspot tech=gsm signal=60%: mmcli --3gpp-register-home rc=0", self.out[-1])
+        for bad in ("--disable", "--set-power-state-low", "--set-allowed-modes", "--simple-disconnect"):
+            self.assertFalse(any(bad in " ".join(c) for c in self.calls))
+
+    def test_dry_run_touches_nothing(self):
+        W.CFG["DRY_RUN"] = True
+        W.do_nudge(lo(), 2)
+        self.assertEqual(self.calls, [])
+        self.assertIn("DRY-RUN", self.out[-1])
+        W.CFG["DRY_RUN"] = False
+
+    def test_parse_backoff(self):
+        self.assertEqual(W.parse_backoff("60,120, 240"), [60.0, 120.0, 240.0])
+        self.assertEqual(W.parse_backoff("x"), [60.0, 120.0, 240.0])
+
+
 if __name__ == "__main__":
     unittest.main()
