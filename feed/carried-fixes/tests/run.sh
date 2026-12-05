@@ -175,7 +175,8 @@ printf 'calls_pick_tel_default_origin\n' > "$D/usr/bin/gnome-calls"
 out=$("$CHECK" --tree "$D" --version 0.26.1124.3 --kernel-uname '7.2.8-sc7280-fp5+' --profile daily)
 echo "$out" | grep -q 'MISSING:' && fail "daily fixture failed: $out"
 echo "$out" | grep -q 'SKIP: fp5-volte-modules' || fail "daily fixture did not skip volte"
-echo "$out" | grep -q 'SUMMARY: required=52 passed=10 missing=0 skipped=42' || fail "daily summary: $out"
+echo "$out" | grep -q 'SKIP: fp5-geni-suspend-irq-image — uki not given' || fail "daily fixture did not skip geni image: $out"
+echo "$out" | grep -q 'SUMMARY: required=53 passed=10 missing=0 skipped=43' || fail "daily summary: $out"
 echo "$out" | grep -q 'WARN: fp5-gnome-calls-prefer-ims' || fail "expected warn for imsd origin name: $out"
 say "daily fixture passes with volte skipped"
 
@@ -317,6 +318,51 @@ set -e
 echo "$out" | grep -q 'MISSING: fp5-pstore-ramoops-image' || fail "oops UKI did not fail the image item: $out"
 echo "$out" | grep -q 'oops=panic' || fail "oops UKI did not name the forbidden token: $out"
 say "synthetic UKI cmdline with oops=panic fails fp5-pstore-ramoops-image"
+
+# uki-linux: the geni suspend mask symbol, and a skip when --uki is omitted
+out=$("$CHECK" --sysext-dir "$TMP/nouki" --version 0.26.1124.3 \
+  --kernel-uname '7.2.8-sc7280-fp5+' --profile daily \
+  --only fp5-geni-suspend-irq-image)
+echo "$out" | grep -q 'SKIP: fp5-geni-suspend-irq-image — uki not given' || fail "geni image not skipped: $out"
+echo "$out" | grep -q 'SUMMARY: required=1 passed=0 missing=0 skipped=1' || fail "geni skip summary: $out"
+say "fp5-geni-suspend-irq-image skips without --uki"
+
+python3 - "$TMP/geni-ok.efi" "$TMP/geni-miss.efi" << 'PY' || fail "could not write geni UKIs"
+import struct, sys
+def pe(path, blob):
+    sections = [(b".linux", blob)]
+    e_lfanew = 0x80
+    dos = bytearray(e_lfanew)
+    dos[0:2] = b"MZ"
+    struct.pack_into("<I", dos, 0x3C, e_lfanew)
+    coff = bytearray(20)
+    struct.pack_into("<HH", coff, 0, 0xAA64, len(sections))
+    struct.pack_into("<H", coff, 16, 0)
+    raw = e_lfanew + 4 + 20 + 40 * len(sections)
+    headers = bytearray()
+    blobs = []
+    for name, body in sections:
+        h = bytearray(40)
+        h[0:len(name)] = name
+        struct.pack_into("<IIII", h, 8, len(body), 0x1000, len(body), raw)
+        headers += h
+        blobs.append(body)
+        raw += len(body)
+    open(path, "wb").write(bytes(dos) + b"PE\x00\x00" + bytes(coff) + bytes(headers) + b"".join(blobs))
+pe(sys.argv[1], b"kallsyms qcom_geni_serial_mask_irq_for_suspend\x00")
+pe(sys.argv[2], b"kallsyms qcom_geni_serial_isr\x00")
+PY
+out=$("$CHECK" --tree "$TMP/nouki" --uki "$TMP/geni-ok.efi" --only fp5-geni-suspend-irq-image)
+echo "$out" | grep -q 'OK: fp5-geni-suspend-irq-image' || fail "geni symbol UKI did not pass: $out"
+say "uki-linux finds qcom_geni_serial_mask_irq_for_suspend"
+set +e
+out=$("$CHECK" --tree "$TMP/nouki" --uki "$TMP/geni-miss.efi" --only fp5-geni-suspend-irq-image)
+rc=$?
+set -e
+[ "$rc" = 1 ] || fail "geni-miss exit $rc: $out"
+echo "$out" | grep -q 'MISSING: fp5-geni-suspend-irq-image' || fail "geni-miss did not fail: $out"
+echo "$out" | grep -q 'qcom_geni_serial_mask_irq_for_suspend' || fail "geni-miss did not name the symbol: $out"
+say "uki-linux fails when the mask symbol is absent"
 
 # --- real raws, read-only, when fsck.erofs works ---
 setup_fsck() {
