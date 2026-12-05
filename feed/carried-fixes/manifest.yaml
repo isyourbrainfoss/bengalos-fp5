@@ -1024,27 +1024,27 @@ items:
         last_known_sha256_prefix: "3ffab64d"
 
   - id: earpiece-route-ramp
-    name: "Earpiece amp lowered while hostless voice FE opens"
-    why: "On the 30 Nov 14:49 handset call, dummystreamhack opened hw:F5,7 into an unmuted earpiece. VoiceMMode1 is hostless ALSA, so the PipeWire sink mute would miss the burst."
+    name: "Earpiece VoiceMMode1 mixer muted while hostless voice FE opens"
+    why: "On the 30 Nov 14:49 handset call, dummystreamhack opened hw:F5,7 into an unmuted earpiece. VoiceMMode1 is hostless ALSA, so a PipeWire sink mute would miss the burst. The first ramp zeroed Amplifier L PCM Playback Volume (UCM PlaybackVolume for [Out] Earpiece); WirePlumber persisted that and the 5 Dec 2026 earpiece call came up at 23 %."
     branch: "fix/earpiece-route-ramp"
-    commit: "32d99c87"
+    commit: "40167956"
     where: "${HOME}/.local/share/fp5-earpiece-ramp/fp5-earpiece-ramp and ${HOME}/.config/systemd/user/dummystreamhack@.service.d/fp5-earpiece-ramp.conf"
     upstreamable: no
     upstreamable_reason: "Local dummystreamhack user-unit wrapper."
     scope: on-device
     required: true
-    status_on_phone_20261130: present
-    note: "Installed 30 Nov 2026 16:59 on lab FP5. User-level drop-in only; oot dummystreamhack and UCM were not changed."
+    status_on_phone_20261205: present
+    note: "VoiceMMode1 variant installed 5 Dec 2026 16:15 Europe/Oslo on lab FP5. Mute is QUIN_MI2S_RX Voice Mixer VoiceMMode1, not the amp PCM volume or Playback Switch. Saved Earpiece route volume reset to 71 % (channelVolumes 0.357911, mute false) with WirePlumber stopped so it reloaded default-routes. Rollback: sh ~/.local/share/fp5-earpiece-ramp/rollback.sh (backup ~/.local/state/fp5-earpiece-ramp/backup-20261205T161522). User-level drop-in only; oot dummystreamhack and UCM were not changed. Sources: audio/earpiece-route-ramp/."
     checks:
       - kind: text
         path: "${HOME}/.config/systemd/user/dummystreamhack@.service.d/fp5-earpiece-ramp.conf"
         contains:
           - "fp5-earpiece-ramp pre"
-        last_known_sha256_prefix: "d4eed8b9"
+        last_known_sha256_prefix: "e9e1f745"
       - kind: exists
         path: "${HOME}/.local/share/fp5-earpiece-ramp/fp5-earpiece-ramp"
         executable: true
-        last_known_sha256_prefix: "189368c2"
+        last_known_sha256_prefix: "4233b98a"
 
   - id: hfp-spa-1.6.11
     name: "Patched libspa-bluez5 tied to PipeWire 1.6.11-2"

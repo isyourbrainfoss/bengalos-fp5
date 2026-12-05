@@ -518,16 +518,16 @@ is absent from the raw set.
 
 ### `earpiece-route-ramp`
 
-- **Name:** Earpiece amp lowered while hostless voice FE opens
-- **Why:** On the 30 Nov 14:49 handset call, dummystreamhack opened hw:F5,7 into an unmuted earpiece. VoiceMMode1 is hostless ALSA, so the PipeWire sink mute would miss the burst.
-- **Branch / commit:** `fix/earpiece-route-ramp` `32d99c87`
-- **Where:** `${HOME}/.local/share/fp5-earpiece-ramp/fp5-earpiece-ramp` and `${HOME}/.config/systemd/user/dummystreamhack@.service.d/fp5-earpiece-ramp.conf`
+- **Name:** Earpiece VoiceMMode1 mixer muted while hostless voice FE opens
+- **Why:** On the 30 Nov 14:49 handset call, dummystreamhack opened hw:F5,7 into an unmuted earpiece. VoiceMMode1 is hostless ALSA, so a PipeWire sink mute would miss the burst. The first ramp zeroed `Amplifier L PCM Playback Volume` (UCM PlaybackVolume for `[Out] Earpiece`); WirePlumber persisted that and the 5 Dec 2026 earpiece call came up at 23 %.
+- **Branch / commit:** `fix/earpiece-route-ramp` `40167956`
+- **Where:** `${HOME}/.local/share/fp5-earpiece-ramp/fp5-earpiece-ramp` and `${HOME}/.config/systemd/user/dummystreamhack@.service.d/fp5-earpiece-ramp.conf`. Sources: `audio/earpiece-route-ramp/`.
 - **Upstreamable:** no. Local dummystreamhack user-unit wrapper.
 - **Scope:** on-device (checked by --online, and by --all-scopes)
 - **Required:** yes
-- **Phone 2026-11-30:** present (installed 16:59 Europe/Oslo)
-- **Check:** (1) The user drop-in contains `fp5-earpiece-ramp pre`. sha256 prefix `d4eed8b9` is last_known and only warns. (2) The helper is executable. sha256 prefix `189368c2` is last_known and only warns.
-- **Note:** User-level drop-in only. oot dummystreamhack and UCM were not changed.
+- **Phone 2026-12-05:** present (VoiceMMode1 variant installed 16:15 Europe/Oslo). Rollback: `sh ~/.local/share/fp5-earpiece-ramp/rollback.sh` (backup `~/.local/state/fp5-earpiece-ramp/backup-20261205T161522`).
+- **Check:** (1) The user drop-in contains `fp5-earpiece-ramp pre`. sha256 prefix `e9e1f745` is last_known and only warns. (2) The helper is executable. sha256 prefix `4233b98a` is last_known and only warns.
+- **Note:** User-level drop-in only. oot dummystreamhack and UCM were not changed. The mute control is `QUIN_MI2S_RX Voice Mixer VoiceMMode1`, not the amp PCM volume or Playback Switch (the latter is not UCM PlaybackSwitch, but UCM uses the R switch for speaker mute and default-routes stores a mute flag). Saved Earpiece route volume was reset to 71 % (`channelVolumes` 0.357911, mute false) by editing `default-routes` with WirePlumber stopped so it reloaded the value. A full Android-style split (fixed amp gain in UCM, call volume in the ADSP voice path) is not realistic on FP5 now: user volume is bound to the amp PCM control, and the hostless voice path is not affected by PipeWire software volume.
 
 ### `hfp-spa-1.6.11`
 
