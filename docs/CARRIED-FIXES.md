@@ -30,12 +30,13 @@ Optional: `--manifest PATH`, `--version VERSION_ID`, `--kernel-uname UNAME`,
 `--json`, `--profile daily|feed` (default `daily`), `--only ID` (repeatable),
 `--all-scopes` (also run on-device checks from a sysext dir or a tree),
 `--image-dir` (same as `--sysext-dir`), `--uki FILE` (PE UKI for
-`uki-cmdline`, `uki-dtb`, `uki-kconfig`, and `uki-initrd`).
+`uki-cmdline`, `uki-dtb`, `uki-kconfig`, `uki-initrd`, and `uki-linux`).
 
 Items with `needs_uki` are skipped out loud (`SKIP: … uki not given`) when
 `--uki` is omitted, so a sysext-only run and `--online` stay usable. Pass
 `--uki` to run them. `oops=panic` on the default cmdline fails
-`fp5-pstore-ramoops-image`.
+`fp5-pstore-ramoops-image`. A kernel image without
+`qcom_geni_serial_mask_irq_for_suspend` fails `fp5-geni-suspend-irq-image`.
 
 `--sysext-dir` and `--tree` check `sysext` and `image` items, plus
 `version-conditional` when the kernel uname is known. They do not fail because a
@@ -169,14 +170,14 @@ phosh, and gnome-calls are printed as `SKIP` on that profile. Forgetting
 
 ## Counts
 
-79 items, 52 required.
+81 items, 53 required.
 
 | Scope | Items | Required |
 |---|---:|---:|
 | sysext | 10 | 9 |
-| image | 5 | 3 |
+| image | 6 | 4 |
 | version-conditional | 1 | 1 |
-| on-device | 63 | 39 |
+| on-device | 64 | 39 |
 
 ## Phone on 26 Nov 2026
 
@@ -1186,6 +1187,32 @@ are absent.
 - **Required:** yes
 - **Phone 2026-11-26:** missing
 - **Check:** Decompress `.initrd` as adjacent zstd frames. A gap fails. The cpio must contain `modules.dep`, `dm-verity`, and `panel-raydium-rm692e5`, and the `.ko` count must be at least 80% of 59 (the 0.26.1124.3 UKI). 58 passes. The checker does not skip NULs.
+
+### `fp5-geni-suspend-irq`
+
+- **Name:** qcom-geni UART IRQ mask across system suspend
+- **Why:** On about 1% of s2idle entries the WCN6750 Bluetooth UART (`99c000.serial`, irq 153) storms. `uart_suspend_port()` sets `uport->suspended` before `shutdown()` disables the IRQ, and the ISR returns `IRQ_NONE` in that window. The line is level-high, so `note_interrupt()` disables it permanently and Bluetooth stays dead until reboot. The log is `irq 153: nobody cared` and `Disabling IRQ #153`. Seen 29 Nov, 3 Dec and 5 Dec 2026.
+- **Branch / commit:** `fix/geni-serial-suspend-irq-storm`
+- **Where:** `kernel/patches/0009-serial-qcom-geni-mask-irq-across-suspend.patch`. A mainline rebase that is not applied to the FP5 7.2.8 tree is `kernel/patches/upstream-rebase/0001-serial-qcom-geni-mask-irq-across-suspend.patch`.
+- **Upstreamable:** later. No mainline or posted patch applies to this driver. Send 0009, or the rebase, to linux-serial. Do not drop the carry while waiting.
+- **Scope:** on-device (checked by --online, and by --all-scopes). The file check looks at this repo. It is not required, so a phone check does not fail for a missing patch file.
+- **Required:** no. The image check is `fp5-geni-suspend-irq-image`.
+- **Phone 2026-12-05:** missing (the running kernel is still `#fp5.2`)
+- **Check:** The patch file contains `qcom_geni_serial_mask_irq_for_suspend` and `disable_irq`. Not fail-closed until the item is required.
+- **Note:** `99c000.serial` wakeup is disabled by udev, so the non-wakeup path in `uart_suspend_port()` is the one that storms. The mask is skipped in effect when the core does not set `uport->suspended` (wakeup tty, or a console with `no_console_suspend`).
+
+### `fp5-geni-suspend-irq-image`
+
+- **Name:** Built UKI kernel contains the qcom-geni suspend IRQ mask
+- **Why:** The patch file is not in the image. The installed kernel has to contain `qcom_geni_serial_mask_irq_for_suspend`, the helper that disables the UART IRQ before `uart_suspend_port()`.
+- **Branch / commit:** `fix/geni-serial-suspend-irq-storm`
+- **Where:** UKI `.linux`, decompressed (EFI zboot gzip/zstd or a bare Image)
+- **Upstreamable:** later. Same carry as `fp5-geni-suspend-irq`, checked on the built UKI.
+- **Scope:** image (profiles: daily, feed). Needs `--uki`. Without it the check is skipped out loud, so a sysext-only run stays green.
+- **Required:** yes
+- **Phone 2026-12-05:** missing
+- **Check:** Pass `--uki`. The decompressed `.linux` contains `qcom_geni_serial_mask_irq_for_suspend`. The helper is `noinline` so kallsyms keeps the name (`CONFIG_KALLSYMS_ALL=y` on the FP5 kernel).
+- **Note:** `#fp5.2` UKIs fail this check. That is the point: do not publish another kernel image without 0009.
 
 ### `fp5-usr-transfers-live`
 

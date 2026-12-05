@@ -1,0 +1,133 @@
+From 579b3c00d35714deb3cd049ce0db7098de285b9f Mon Sep 17 00:00:00 2001
+From: isyourbrainfoss <isyourbrainfoss@proton.me>
+Date: Sat, 5 Dec 2026 14:47:02 +0100
+Subject: [PATCH] serial: qcom-geni: mask the UART IRQ across system suspend
+
+uart_suspend_port() sets uport->suspended before it calls ops->shutdown().
+qcom_geni_serial_shutdown() is what disables the port IRQ, and
+qcom_geni_serial_isr() returns IRQ_NONE while the port is suspended. The
+IRQ is requested with IRQF_TRIGGER_HIGH, so a level that stays asserted
+in that window is counted as spurious and then disabled for good.
+
+disable_irq() before uart_suspend_port() waits for the in-flight handler
+and masks the line before uport->suspended becomes 1. If the core returns
+without suspending (a wakeup-capable tty, or a console with
+no_console_suspend), or if suspend fails, the extra mask is dropped.
+pm_runtime_force_suspend() failure drops it too: the PM core does not
+resume a device whose suspend callback returned an error. Resume drops
+the same disable before force-resume and uart_resume_port(), so startup()
+still unmasks only after start_rx().
+
+This is the same fix as the Fairphone 5 7.2.8 patch, rebased onto a tree
+whose suspend callback also calls pm_runtime_force_suspend().
+
+Fixes: ec91df8d3faf ("tty: serial: qcom_geni_serial: Return IRQ_NONE for spurious interrupts")
+Signed-off-by: isyourbrainfoss <isyourbrainfoss@proton.me>
+---
+ drivers/tty/serial/qcom_geni_serial.c | 61 ++++++++++++++++++++++++++-
+ 1 file changed, 60 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/tty/serial/qcom_geni_serial.c b/drivers/tty/serial/qcom_geni_serial.c
+index 8ea43b2..0a9f74f 100644
+--- a/drivers/tty/serial/qcom_geni_serial.c
++++ b/drivers/tty/serial/qcom_geni_serial.c
+@@ -149,6 +149,11 @@ struct qcom_geni_serial_port {
+ 	unsigned int tx_queued;
+ 	bool tx_dma_stale;
+ 	int wakeup_irq;
++	/*
++	 * One extra disable_irq() taken before uart_suspend_port(). Cleared
++	 * when that disable is balanced with enable_irq().
++	 */
++	bool suspend_irq_disabled;
+ 	bool rx_tx_swap;
+ 	bool cts_rts_swap;
+ 	bool manual_flow;
+@@ -2074,6 +2079,40 @@ static int __maybe_unused qcom_geni_serial_runtime_resume(struct device *dev)
+ 	return 0;
+ }
+ 
++/*
++ * uart_suspend_port() sets uport->suspended before ops->shutdown(), and
++ * shutdown is what disables this IRQ. The ISR returns IRQ_NONE while the
++ * port is suspended. The line is requested with IRQF_TRIGGER_HIGH, so a
++ * level that stays asserted in that window (the remote side is still
++ * sending) is counted as spurious and then disabled for good.
++ *
++ * Mask the IRQ first and wait for the in-flight handler. If the core
++ * returns without suspending (a wakeup-capable tty, or a console with
++ * no_console_suspend), drop the extra mask so enable_irq_wake() still has
++ * a live line and the console keeps its IRQ. The flag keeps the count
++ * paired with the enable in resume for both an open port (shutdown
++ * disables once more) and a closed port (shutdown is not called).
++ */
++static noinline void
++qcom_geni_serial_mask_irq_for_suspend(struct qcom_geni_serial_port *port)
++{
++	if (port->suspend_irq_disabled)
++		return;
++
++	disable_irq(port->uport.irq);
++	port->suspend_irq_disabled = true;
++}
++
++static void
++qcom_geni_serial_unmask_irq_from_suspend(struct qcom_geni_serial_port *port)
++{
++	if (!port->suspend_irq_disabled)
++		return;
++
++	port->suspend_irq_disabled = false;
++	enable_irq(port->uport.irq);
++}
++
+ static int qcom_geni_serial_suspend(struct device *dev)
+ {
+ 	struct qcom_geni_serial_port *port = dev_get_drvdata(dev);
+@@ -2090,7 +2129,16 @@ static int qcom_geni_serial_suspend(struct device *dev)
+ 		geni_icc_set_bw(&port->se);
+ 	}
+ 
++	qcom_geni_serial_mask_irq_for_suspend(port);
+ 	ret = uart_suspend_port(private_data->drv, uport);
++	/*
++	 * Wakeup and no_console_suspend return before uport->suspended is
++	 * set, and they leave the port running. Put the IRQ back. A later
++	 * failure also drops the extra mask: the PM core does not resume a
++	 * device whose suspend callback failed.
++	 */
++	if (ret || !uport->suspended)
++		qcom_geni_serial_unmask_irq_from_suspend(port);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -2101,7 +2149,10 @@ static int qcom_geni_serial_suspend(struct device *dev)
+ 	if (!console_suspend_enabled && uart_console(uport))
+ 		return 0;
+ 
+-	return pm_runtime_force_suspend(dev);
++	ret = pm_runtime_force_suspend(dev);
++	if (ret)
++		qcom_geni_serial_unmask_irq_from_suspend(port);
++	return ret;
+ }
+ 
+ static int qcom_geni_serial_resume(struct device *dev)
+@@ -2111,6 +2162,14 @@ static int qcom_geni_serial_resume(struct device *dev)
+ 	struct uart_port *uport = &port->uport;
+ 	struct qcom_geni_private_data *private_data = uport->private_data;
+ 
++	/*
++	 * Drop the extra suspend mask before runtime resume and
++	 * uart_resume_port(). startup() enables the IRQ only after
++	 * start_rx(), so the line stays masked until RX is running again.
++	 * A closed port never reaches startup().
++	 */
++	qcom_geni_serial_unmask_irq_from_suspend(port);
++
+ 	if (console_suspend_enabled || !uart_console(uport)) {
+ 		ret = pm_runtime_force_resume(dev);
+ 		if (ret)
+-- 
+2.56.1
+

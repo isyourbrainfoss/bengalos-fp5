@@ -1507,6 +1507,48 @@ items:
           - "dm-verity"
           - "panel-raydium-rm692e5"
 
+  - id: fp5-geni-suspend-irq
+    name: "qcom-geni UART IRQ mask across system suspend"
+    why: "About 1% of s2idle entries storm irq 153 (99c000.serial, WCN6750 BT). uart_suspend_port() sets uport->suspended before shutdown() disables the IRQ, and the ISR returns IRQ_NONE, so a level-high line is disabled permanently. BT stays dead until reboot."
+    branch: "fix/geni-serial-suspend-irq-storm"
+    commit: ""
+    where: "kernel/patches/0009-serial-qcom-geni-mask-irq-across-suspend.patch. Mainline rebase, not applied to the FP5 7.2.8 tree: kernel/patches/upstream-rebase/0001-serial-qcom-geni-mask-irq-across-suspend.patch"
+    upstreamable: later
+    upstreamable_reason: "No mainline or posted patch applies to this driver. Send 0009, or the rebase, to linux-serial. Do not drop the carry while waiting."
+    scope: on-device
+    profiles:
+      - daily
+    required: false
+    status_on_phone_20261205: missing
+    note: "Not fail-closed. The running kernel is still #fp5.2. The image check is fp5-geni-suspend-irq-image. 99c000.serial wakeup is disabled by udev, so the non-wakeup path is the one that storms."
+    checks:
+      - kind: text
+        path: kernel/patches/0009-serial-qcom-geni-mask-irq-across-suspend.patch
+        contains:
+          - "qcom_geni_serial_mask_irq_for_suspend"
+          - "disable_irq"
+
+  - id: fp5-geni-suspend-irq-image
+    name: "Built UKI kernel contains the qcom-geni suspend IRQ mask"
+    why: "The patch file is not in the image. The installed kernel must contain qcom_geni_serial_mask_irq_for_suspend, the helper that disables the UART IRQ before uart_suspend_port()."
+    branch: "fix/geni-serial-suspend-irq-storm"
+    commit: ""
+    where: "UKI .linux, decompressed (EFI zboot gzip or zstd, or a bare Image)"
+    upstreamable: later
+    upstreamable_reason: "Same carry as fp5-geni-suspend-irq, checked on the built UKI."
+    scope: image
+    profiles:
+      - daily
+      - feed
+    required: true
+    needs_uki: true
+    status_on_phone_20261205: missing
+    note: "Skipped with a loud reason when --uki is not passed. #fp5.2 UKIs fail this check. The helper is noinline so kallsyms keeps the name."
+    checks:
+      - kind: uki-linux
+        contains:
+          - "qcom_geni_serial_mask_irq_for_suspend"
+
   - id: fp5-usr-transfers-live
     name: "usr, usr-verity, usr-verity-sig and UKI transfers are live"
     why: "0.26.1127.1 booted black because /etc/sysupdate.d/10/11/12 were symlinks to /dev/null. cp -a wrote the bundle transfers through the symlinks into /dev/null, so systemd-sysupdate installed the UKI and sysexts but no usr, and the UKI waited for a BengalOS-0.26.1127.1 partition that did not exist. Unmasked on the phone 28 Nov 18:08."

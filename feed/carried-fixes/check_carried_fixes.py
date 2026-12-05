@@ -1021,6 +1021,31 @@ def check_uki_initrd(check, ctx):
     return "missing", first, None
 
 
+def check_uki_linux(check, ctx):
+    """Search the decompressed UKI .linux image for byte strings.
+
+    EFI zboot (gzip or zstd) is unpacked. A bare Image is searched as-is.
+    Kallsyms names of non-inlined built-in functions are in that image.
+    """
+    secs, err = uki_sections(ctx)
+    if err:
+        return "missing", err, None
+    blobs = [b for name, b in secs if name == ".linux"]
+    if not blobs:
+        return "missing", "UKI has no .linux section", None
+    try:
+        raw = decompress_kernel(blobs[0])
+    except (OSError, ValueError, EOFError, gzip.BadGzipFile) as e:
+        return "missing", f"UKI .linux: {e}", None
+    for needle in [str(x) for x in (check.get("contains") or [])]:
+        if needle.encode("utf-8") not in raw:
+            return "missing", f".linux lacks {needle!r}", None
+    for needle in [str(x) for x in (check.get("absent") or [])]:
+        if needle.encode("utf-8") in raw:
+            return "missing", f".linux contains forbidden {needle!r}", None
+    return "ok", "", None
+
+
 def check_uki_kconfig(check, ctx):
     needles = [str(x) for x in (check.get("contains") or [])]
     sources = []
@@ -1097,6 +1122,8 @@ def run_check(item, check, ctx):
         state, msg, warn = check_uki_kconfig(check, ctx)
     elif kind == "uki-initrd":
         state, msg, warn = check_uki_initrd(check, ctx)
+    elif kind == "uki-linux":
+        state, msg, warn = check_uki_linux(check, ctx)
     else:
         state, msg = "missing", f"unknown check kind {kind}"
     return state, msg, warn

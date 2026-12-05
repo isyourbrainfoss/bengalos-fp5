@@ -20,7 +20,7 @@ See the [Fairphone 5 page on the Nura wiki](https://wiki.nura.eco/wiki/Fairphone
 |---|---|
 | `docs/` | `flash-runbook.md`, `prep-plan.md`, `public-prep.md`, `fingerprint-prep.md`, `nura-to-bengalos-migration.md` |
 | `kernel/config/` | FP5 config fragment (`fp5-bengalos.config`), fragment check, the resulting full `.config`, config diff Debian 7.2.8 vs. the running Nura 7.2.9 kernel |
-| `kernel/patches/` | Kernel patches for Debian `linux-sc7280` 7.2.8: QTEE 0001/0002, PR #40 (snps-femto-v2 charger-detect), draft NFC node, FocalTech fingerprint driver + DT node, FocalTech wake patch |
+| `kernel/patches/` | Kernel patches for Debian `linux-sc7280` 7.2.8: QTEE 0001/0002, PR #40 (snps-femto-v2 charger-detect), draft NFC node, FocalTech fingerprint driver + DT node, FocalTech wake patch, ramoops DT (0008), qcom-geni suspend IRQ mask (0009). `kernel/patches/upstream-rebase/` is the same 0009 fix rebased onto current mainline and is not applied to the FP5 tree |
 | `kernel/patches/optional-pmic-glink-rfc/` | Upstream pmic-glink sleep/wake RFC series (optional experiment) |
 | `image/patches/` | Patches to the BengalOS mkosi recipes (FP5 profile, qbootctl purge, droid-juicer config, ...). `BOX-ONLY` patches are build-host network workarounds, not needed elsewhere |
 | `image/device-fp5/` | The resulting `device-fp5` mkosi profile tree (udev rules, systemd units, presets, postinst) |
