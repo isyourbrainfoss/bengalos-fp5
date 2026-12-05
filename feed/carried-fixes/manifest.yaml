@@ -1305,27 +1305,28 @@ items:
           - "ipv6.route-metric=2000"
 
   - id: modem-ps-watchdog
-    name: "Modem packet-service watchdog (+ IMS release when WWAN is turned off)"
-    why: "28 Nov: modem registered home but packet service stayed detached (QMI Internal on attach), no data until reboot. Power-cycles the modem only in that state, never on poor coverage."
+    name: "Modem packet-service watchdog (+ IMS release when WWAN is turned off, RAT log)"
+    why: "28 Nov: modem registered home but packet service stayed detached (QMI Internal on attach), no data until reboot. Power-cycles the modem only in that state, never on poor coverage. 5 Dec: also journals access-technology (gsm/umts/lte/5gnr) and registration-state changes from the same mmcli -K poll; no behaviour change."
     branch: "fix/mobile-data-recovery"
-    commit: "b199381"
+    commit: "7beb877"
     where: "/var/lib/fp5-oot/modem-watchdog/fp5-modem-ps-watchdog and /etc/systemd/system/fp5-modem-ps-watchdog.service"
     upstreamable: later
     upstreamable_reason: "Workaround for a modem/firmware attach fault. Drop it if the root cause is fixed upstream or in firmware."
     scope: on-device
     required: true
     status_on_phone_20261126: missing
-    note: "Lives in /var and /etc, so an A/B usr update keeps it. Rate limit state is /var/lib/fp5-modem-watchdog/cycles.json."
+    note: "Lives in /var and /etc, so an A/B usr update keeps it. Rate limit state is /var/lib/fp5-modem-watchdog/cycles.json. 5 Dec RAT-log binary sha256 33a3a0bc…058a, unit 56248384…42a0 (Documentation= is the repo URL only). Incremental install: run0 sh /home/fp5/fp5-mdr-rat-log/update-watchdog.sh --apply; rollback under /var/lib/fp5-backup/20261205-modem-rat-log/<ts>/rollback.sh. Until that run0 succeeds, the 28 Nov binary (86d3f89e…8d1f / e3c13e0b…2257) is still live and this exact-hash check fails by design."
     checks:
       - kind: exists
         path: /var/lib/fp5-oot/modem-watchdog/fp5-modem-ps-watchdog
         executable: true
-        sha256: "86d3f89ed7ac0661bd6d8f267b0e11d4d45a99797d00ce7e9b0f82c497838d1f"
+        sha256: "33a3a0bc6512ce60670f75464ac61609c8a0def24eaeb2e0f352179745c2058a"
       - kind: text
         path: /etc/systemd/system/fp5-modem-ps-watchdog.service
         contains:
           - "ExecStart=/usr/bin/python3 /var/lib/fp5-oot/modem-watchdog/fp5-modem-ps-watchdog"
-        sha256: "e3c13e0b98fc3013875bf6e9fb7782f8e531ab976f62aebd4c6afe465bd52257"
+          - "Documentation=https://github.com/isyourbrainfoss/bengalos-fp5"
+        sha256: "56248384510a7846b2b5342e1c0fa78389076ea4039d3d0a8aa4fcdb879142a0"
       - kind: unit
         name: fp5-modem-ps-watchdog.service
         state: enabled
