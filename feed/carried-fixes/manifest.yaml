@@ -1047,8 +1047,8 @@ items:
         last_known_sha256_prefix: "189368c2"
 
   - id: hfp-spa-1.6.11
-    name: "Patched libspa-bluez5 tied to PipeWire 1.6.11-2"
-    why: "Stock spa ignores bluez5.hfphsp-backend-native-modem-service, so Tesla ATD never reaches the HFP bridge. The overlay is only enabled when the system plugin hash matches stock.sha256. After the 28 Nov 1.6.9-2 to 1.6.11-2 update the guard disabled the 1.6.9 overlay; this item is the 1.6.11 rebuild."
+    name: "Patched libspa-bluez5 tied to the image PipeWire spa plugin"
+    why: "Stock spa ignores bluez5.hfphsp-backend-native-modem-service, so Tesla ATD never reaches the HFP bridge. The overlay is only enabled when the system plugin hash matches stock.sha256. After the 28 Nov 1.6.9-2 to 1.6.11-2 update the guard disabled the 1.6.9 overlay; this item is the 1.6.11 rebuild. 5 Dec image 0.26.1205.1 moved libspa-0.2-bluetooth to 1.6.12-1. The overlay was rebuilt on that source; the stripped plugin is byte-identical to the 1.6.11 overlay, so only the stock hash changes."
     branch: "fix/hfp-spa-1.6.11"
     commit: "325cb023"
     where: "/var/lib/fp5-oot/spa-hfp/spa-0.2/bluez5/libspa-bluez5.so and stock.sha256; guard /var/lib/fp5-oot/bin/fp5-hfp-spa-guard"
@@ -1057,15 +1057,15 @@ items:
     scope: on-device
     required: true
     status_on_phone_20261130: present
-    note: "Installed 30 Nov 2026 18:04 on lab FP5. Version-tied to libspa-0.2-bluetooth 1.6.11-2 (system plugin sha256 fb77317b…). A newer PipeWire/spa package, a disabled overlay, or a stock.sha256 that no longer matches must fail this check until the plugin is rebuilt and the hashes here and in stock.sha256 are updated together. Rollback: run0 sh /var/lib/fp5-backup/spa-hfp-1611-20261130T180401/rollback.sh (does not restart WirePlumber)."
+    note: "Installed 30 Nov 2026 18:04 on lab FP5. Re-pinned 5 Dec 2026 for image 0.26.1205.1 / libspa-0.2-bluetooth 1.6.12-1 (system plugin sha256 185c8fa8…, matches Debian 1.6.12-1 and the image file). Overlay sha256 stays 11cc77b8… (build-id 599c3578edc35ed5c0b28c49385a47d266980bc8); cmp against the 1.6.11 overlay was identical, including the extra dbus_validate_bus_name import. The phone still has stock.sha256 fb77317b… until a separate install, so the guard will disable the overlay after this usr update until stock.sha256 is replaced. The overlay file itself does not need to be replaced. Id stays hfp-spa-1.6.11. Rollback of the 30 Nov install: run0 sh /var/lib/fp5-backup/spa-hfp-1611-20261130T180401/rollback.sh (does not restart WirePlumber)."
     checks:
       - kind: exists
         path: /usr/lib/aarch64-linux-gnu/spa-0.2/bluez5/libspa-bluez5.so
-        sha256: fb77317b6a8e4d54185ee597c3e7c823fb48d8bddba3d3c1d413f017c3a62690
+        sha256: 185c8fa8d01171b8c05eb0eea90b33e09ee4b4c0fc7e767c304cc3929041c58d
       - kind: text
         path: /var/lib/fp5-oot/spa-hfp/stock.sha256
         contains:
-          - "fb77317b6a8e4d54185ee597c3e7c823fb48d8bddba3d3c1d413f017c3a62690"
+          - "185c8fa8d01171b8c05eb0eea90b33e09ee4b4c0fc7e767c304cc3929041c58d"
       - kind: exists
         path: /var/lib/fp5-oot/spa-hfp/spa-0.2/bluez5/libspa-bluez5.so
         sha256: 11cc77b8d756e47c28f856229ff5c60c6defe3f5e553caf9d1838bac162ed73d
