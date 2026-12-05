@@ -25,13 +25,13 @@ Before publish or install, every image and sysext set is checked against the ful
 
 ## Carried local changes
 
-The checklist is [`feed/carried-fixes/manifest.yaml`](feed/carried-fixes/manifest.yaml). The prose list is [`docs/CARRIED-FIXES.md`](docs/CARRIED-FIXES.md). Counts are from that manifest at commit `2532e71` (81 items).
+The checklist is [`feed/carried-fixes/manifest.yaml`](feed/carried-fixes/manifest.yaml). The prose list is [`docs/CARRIED-FIXES.md`](docs/CARRIED-FIXES.md). Counts are from that manifest at commit `88c42c3` (82 items).
 
 | Scope | Items |
 |---|---:|
 | image | 6 |
 | sysext | 10 |
-| on-device | 64 |
+| on-device | 65 |
 | version-conditional | 1 |
 
 `upstreamable` in the manifest is `yes`, `later`, or `no`:
@@ -40,7 +40,7 @@ The checklist is [`feed/carried-fixes/manifest.yaml`](feed/carried-fixes/manifes
 |---|---:|
 | yes | 6 |
 | later | 36 |
-| no | 39 |
+| no | 40 |
 
 ## What works
 
@@ -55,7 +55,8 @@ Daily use, as carried in the manifest:
 ## Known open issues
 
 - The phone sometimes shuts down during s2idle. That is under investigation. ramoops is carried so a later failure can be captured. `ucsi-suspend-defer` targets charger-during-s2idle resets; it is listed only, and it is not installed.
-- On kernel `#fp5.2`, about 1% of s2idle entries storm the qcom-geni Bluetooth UART IRQ, and Bluetooth stays down until reboot. That was still being seen on 5 December 2026. The image check `fp5-geni-suspend-irq-image` rejects a UKI without the mask, so a `#fp5.2` kernel is not published again. This tree does not say whether `#fp5.3` still hits the storm.
+- On kernel `#fp5.2`, about 1% of s2idle entries storm the qcom-geni Bluetooth UART IRQ, and Bluetooth stays down until reboot. That was still being seen on 5 December 2026. The image check `fp5-geni-suspend-irq-image` rejects a UKI without the mask, so a `#fp5.2` kernel is not published again. No storm has been seen on `#fp5.3` (0.26.1205.1) so far, but it has only run since 5 December 2026.
+- On 5 December 2026, one GPU hang on `#fp5.3` (hangcheck, faulting task phoc) made phoc exit about a minute after recovering, which logged the session out. Under investigation.
 - If `hci0` is still down after resume, `bt-resume-recovery` tries a power-on and one rfkill cycle, then asks for a reboot.
 - `bin/cameractrl` is absent from the 0.26.1205.1 usr. That absence is accepted only for 0.26.1127.2 and 0.26.1205.1 ([`feed/sc7280/accepted-usr-absence.txt`](feed/sc7280/accepted-usr-absence.txt)).
 - The NFC devicetree node is still a draft: [`kernel/patches/0004-DRAFT-arm64-dts-qcom-fp5-add-ST21NFCD-NFC-node-untes.patch`](kernel/patches/0004-DRAFT-arm64-dts-qcom-fp5-add-ST21NFCD-NFC-node-untes.patch).
