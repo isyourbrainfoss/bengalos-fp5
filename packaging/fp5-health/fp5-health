@@ -172,49 +172,80 @@ def checker_failures(code, data):
 
 
 def check_spa(root, xdg_runtime):
-    """Disabled when stock.sha256 != the live plugin, or the overlay .so exists and the env file is missing or empty."""
+    """Disabled when no stock.sha256 line matches the live plugin, or the line's overlay is not enabled.
+
+    A line is `<sha256> <label> [overlay-dir]`. No overlay-dir means spa-0.2.
+    A second line can name another dir (PipeWire 1.6.12). The env file must
+    point at that dir and the plugin file must be there.
+    """
     oot = under(root, "/var/lib/fp5-oot/spa-hfp")
     overlay = oot / "spa-0.2/bluez5/libspa-bluez5.so"
     stock = oot / "stock.sha256"
     overlay_present = overlay.is_file()
     if not overlay_present and not stock.is_file():
         return None
-    env_ok = False
+    env_text = ""
+    env_any = False
     if xdg_runtime:
         env = Path(xdg_runtime) / "fp5-hfp-spa.env"
-        text, err = read_text(env)
+        text, _err = read_text(env)
         if text and "SPA_PLUGIN_DIR=" in text and text.strip():
-            env_ok = True
+            env_any = True
+            env_text = text
     hash_mismatch = False
     hash_unreadable = False
+    matched_dir = None
     if stock.is_file():
         text, err = read_text(stock)
-        want = (text or "").split()[0].strip() if text else ""
-        if err == "unreadable" or not want:
+        if err == "unreadable" or not (text or "").strip():
             hash_unreadable = True
-        sysdir = ""
-        sys_text, _sys_err = read_text(oot / "sysdir")
-        if sys_text:
-            sysdir = sys_text.strip()
-        candidates = []
-        if sysdir:
-            candidates.append(under(root, sysdir.rstrip("/") + "/bluez5/libspa-bluez5.so"))
-        candidates.append(under(root, "/usr/lib/aarch64-linux-gnu/spa-0.2/bluez5/libspa-bluez5.so"))
-        candidates.append(under(root, "/usr/lib/spa-0.2/bluez5/libspa-bluez5.so"))
-        live = next((path for path in candidates if path.is_file()), None)
-        if want and live is not None:
-            try:
-                have = file_sha256(live)
-            except OSError:
-                have = ""
+        else:
+            sysdir = ""
+            sys_text, _sys_err = read_text(oot / "sysdir")
+            if sys_text:
+                sysdir = sys_text.strip()
+            candidates = []
+            if sysdir:
+                candidates.append(under(root, sysdir.rstrip("/") + "/bluez5/libspa-bluez5.so"))
+            candidates.append(under(root, "/usr/lib/aarch64-linux-gnu/spa-0.2/bluez5/libspa-bluez5.so"))
+            candidates.append(under(root, "/usr/lib/spa-0.2/bluez5/libspa-bluez5.so"))
+            live = next((path for path in candidates if path.is_file()), None)
+            have = ""
+            if live is not None:
+                try:
+                    have = file_sha256(live)
+                except OSError:
+                    hash_unreadable = True
+            else:
                 hash_unreadable = True
-            if have and have != want:
-                hash_mismatch = True
-        elif want:
-            hash_unreadable = True
-    if hash_mismatch or (overlay_present and not env_ok):
+            if have:
+                for line in text.splitlines():
+                    parts = line.split()
+                    if not parts or parts[0].startswith("#") or parts[0] != have:
+                        continue
+                    rel = parts[2] if len(parts) >= 3 else "spa-0.2"
+                    if ".." in rel or rel.startswith("/"):
+                        hash_mismatch = True
+                        break
+                    matched_dir = rel
+                    break
+                if matched_dir is None and not hash_mismatch:
+                    hash_mismatch = True
+    if matched_dir is not None:
+        plugin = oot / matched_dir / "bluez5/libspa-bluez5.so"
+        want = "/var/lib/fp5-oot/spa-hfp/" + matched_dir
+        pointed = False
+        for line in env_text.splitlines():
+            if line.startswith("SPA_PLUGIN_DIR="):
+                val = line.split("=", 1)[1].strip().rstrip("/")
+                if val == want:
+                    pointed = True
+        if not pointed or not plugin.is_file():
+            return {"id": "spa-guard", "kind": "disabled", "summary": SPA_SUMMARY}
+        return None
+    if hash_mismatch or (overlay_present and not env_any):
         return {"id": "spa-guard", "kind": "disabled", "summary": SPA_SUMMARY}
-    if hash_unreadable and not env_ok:
+    if hash_unreadable and not env_any:
         return {"id": "spa-guard", "kind": "unreadable", "summary": "spa-guard could not compare libspa-bluez5"}
     return None
 

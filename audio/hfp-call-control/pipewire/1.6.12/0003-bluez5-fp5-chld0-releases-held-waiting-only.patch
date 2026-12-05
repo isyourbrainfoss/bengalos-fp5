@@ -1,0 +1,127 @@
+From: fp5 <noreply@isyourbrainfoss>
+Subject: [PATCH 3/3] bluez5: fp5 AT+CHLD=0 releases held/waiting calls only
+
+Why (call-risk analysis 2026-12-01, item 9): 0002 mapped AT+CHLD=0 to
+mm_hangup_call(), which prefers the ACTIVE call. AT+CHLD=0 means "release
+all held calls or set UDUB for a waiting call" (HFP 1.8, 4.33.2): a car that
+sends it to reject a waiting call would end the call the driver is on.
+- AT+CHLD=0: hang up the first held or waiting call; with none, answer
+  ERROR (CME 3, operation not allowed). Never touches the active call.
+- AT+CHLD=1 (the Tesla red button) stays "hang up", as in 0002.
+- number-free warn line for every AT+CHLD=0.
+Applies on top of 0001 + 0002 (PipeWire 1.6.11-2). Built 01.12 on the desk
+(debian:forky cross, incremental ninja on the 30.11 tree): stripped
+libspa-bluez5.so sha256 5a889baf…c9dd71; exports, imports and NEEDED
+identical to the installed 0001+0002 build (11cc77b8…).
+---
+--- a/spa/plugins/bluez5/backend-native.c
++++ b/spa/plugins/bluez5/backend-native.c
+@@ -1542,11 +1542,19 @@
+ 			rfcomm_send_error(rfcomm, error);
+ 			return true;
+ 		}
+-	} else if (spa_strstartswith(buf, "AT+CHLD=0") || spa_strstartswith(buf, "AT+CHLD=1")) {
+-		/* fp5: we never advertise 3-way calling, but some cars still use
+-		 * AT+CHLD=1 (release active) / =0 (release held/waiting) as their
+-		 * red button. With one call there is nothing else to release, so
+-		 * treat both as hang up. */
++	} else if (spa_strstartswith(buf, "AT+CHLD=0")) {
++		/* fp5: AT+CHLD=0 releases held or waiting calls only (HFP 1.8
++		 * 4.33.2, UDUB). It must never end the active call: with no held or
++		 * waiting call the answer is ERROR. */
++		enum cmee_error error;
++
++		if (!mm_release_held_waiting(backend->modemmanager, rfcomm, &error)) {
++			rfcomm_send_error(rfcomm, error);
++			return true;
++		}
++	} else if (spa_strstartswith(buf, "AT+CHLD=1")) {
++		/* fp5: we never advertise 3-way calling, but the Tesla sends
++		 * AT+CHLD=1 (release active) as its red button: hang up. */
+ 		enum cmee_error error;
+ 
+ 		if (!mm_hangup_call(backend->modemmanager, rfcomm, &error)) {
+--- a/spa/plugins/bluez5/modemmanager.c
++++ b/spa/plugins/bluez5/modemmanager.c
+@@ -895,6 +895,57 @@
+ 	return spa_steal_ptr(data), true;
+ }
+ 
++/* fp5: AT+CHLD=0: hang up the first held or waiting call; never the
++ * active one. False with CMEE_OPERATION_NOT_ALLOWED when there is none. */
++bool mm_release_held_waiting(void *modemmanager, void *user_data, enum cmee_error *error)
++{
++	struct impl *this = modemmanager;
++	struct call *call_object = NULL, *call_tmp;
++	spa_autofree struct dbus_cmd_data *data = NULL;
++	spa_autoptr(DBusMessage) m = NULL;
++
++	spa_list_for_each(call_tmp, &this->call_list, link) {
++		if (call_tmp->state == CLCC_HELD || call_tmp->state == CLCC_WAITING) {
++			call_object = call_tmp;
++			break;
++		}
++	}
++	spa_log_warn(this->log, "fp5: AT+CHLD=0: %s", call_object ?
++			"releasing a held/waiting call" : "no held/waiting call, answering ERROR");
++	if (!call_object) {
++		if (error)
++			*error = CMEE_OPERATION_NOT_ALLOWED;
++		return false;
++	}
++
++	data = malloc(sizeof(struct dbus_cmd_data));
++	if (!data) {
++		if (error)
++			*error = CMEE_AG_FAILURE;
++		return false;
++	}
++	data->this = this;
++	data->call = call_object;
++	data->user_data = user_data;
++
++	m = dbus_message_new_method_call(this->service, call_object->path, MM_DBUS_INTERFACE_CALL, MM_CALL_METHOD_HANGUP);
++	if (m == NULL) {
++		if (error)
++			*error = CMEE_AG_FAILURE;
++		return false;
++	}
++
++	call_object->pending = send_with_reply(this->conn, m, mm_get_call_simple_reply, data);
++	if (!call_object->pending) {
++		spa_log_error(this->log, "dbus call failure");
++		if (error)
++			*error = CMEE_AG_FAILURE;
++		return false;
++	}
++
++	return spa_steal_ptr(data), true;
++}
++
+ bool mm_hangup_call(void *modemmanager, void *user_data, enum cmee_error *error)
+ {
+ 	struct impl *this = modemmanager;
+--- a/spa/plugins/bluez5/modemmanager.h
++++ b/spa/plugins/bluez5/modemmanager.h
+@@ -74,6 +74,7 @@
+ unsigned int mm_supported_features(void);
+ bool mm_answer_call(void *modemmanager, void *user_data, enum cmee_error *error);
+ bool mm_hangup_call(void *modemmanager, void *user_data, enum cmee_error *error);
++bool mm_release_held_waiting(void *modemmanager, void *user_data, enum cmee_error *error);
+ bool mm_do_call(void *modemmanager, const char* number, void *user_data, enum cmee_error *error);
+ bool mm_send_dtmf(void *modemmanager, const char *dtmf, void *user_data, enum cmee_error *error);
+ const char *mm_get_incoming_call_number(void *modemmanager);
+@@ -110,6 +111,13 @@
+ {
+ 	if (error)
+ 		*error = CMEE_OPERATION_NOT_SUPPORTED;
++	return false;
++}
++
++static inline bool mm_release_held_waiting(void *modemmanager, void *user_data, enum cmee_error *error)
++{
++	if (error)
++		*error = CMEE_OPERATION_NOT_SUPPORTED;
+ 	return false;
+ }
+ 

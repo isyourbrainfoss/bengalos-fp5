@@ -188,6 +188,27 @@ assert_json ok=false notified=true has=extension-version:mismatch has=spa-guard:
 tail -1 "$NOTE" | grep -qx 'FP5 fixes failed (2). Grok Bot notified.' || fail "multi notify text: $(tail -1 "$NOTE")"
 say "mixed fp5 sysext VERSION_ID is a mismatch and notifies"
 
+# Drop the mixed sysext files so this case is only the spa guard.
+rm -rf "$FAKE/usr/lib/extension-release.d"
+# Second stock line matches. Env must name that dir, and the plugin must be there.
+mkdir -p "$FAKE/var/lib/fp5-oot/spa-hfp/spa-1.6.12/spa-0.2/bluez5"
+printf 'overlay-1612\n' > "$FAKE/var/lib/fp5-oot/spa-hfp/spa-1.6.12/spa-0.2/bluez5/libspa-bluez5.so"
+printf '%s  pipewire-1.6.11-2  spa-0.2\n%s  pipewire-1.6.12-1  spa-1.6.12/spa-0.2\n' \
+  ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff "$LIVE_SHA" \
+  > "$FAKE/var/lib/fp5-oot/spa-hfp/stock.sha256"
+printf 'SPA_PLUGIN_DIR=/var/lib/fp5-oot/spa-hfp/spa-1.6.12/spa-0.2\n' > "$RUN/fp5-hfp-spa.env"
+run_health
+[ "$rc" = 0 ] || fail "second stock line exit $rc: $out"
+assert_json ok=true notified=false nfail=0
+[ "$(wc -l < "$NOTE")" = 4 ] || fail "second stock line notified: $(cat "$NOTE")"
+say "second stock line with spa-1.6.12 env is healthy"
+printf 'SPA_PLUGIN_DIR=/var/lib/fp5-oot/spa-hfp/spa-0.2\n' > "$RUN/fp5-hfp-spa.env"
+run_health
+[ "$rc" = 1 ] || fail "wrong overlay dir exit $rc: $out"
+assert_json ok=false notified=true nfail=1 has=spa-guard:disabled
+[ "$(wc -l < "$NOTE")" = 5 ] || fail "wrong overlay dir did not notify"
+say "env for the other dir is spa-guard disabled"
+
 # --- rollback removes units from a fake HOME and restores a previous timer ---
 H=$TMP/user
 LOG=$TMP/systemctl.log

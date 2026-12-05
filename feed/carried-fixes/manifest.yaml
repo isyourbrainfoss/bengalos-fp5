@@ -454,7 +454,7 @@ items:
       - kind: exists
         path: /var/lib/fp5-oot/bin/fp5-hfp-spa-guard
         executable: true
-        last_known_sha256_prefix: "7c58568e"
+        last_known_sha256_prefix: "a0bf1aa6"
       - kind: unit
         name: fp5-hfp-modem-bridge.service
         user: true
@@ -1048,33 +1048,42 @@ items:
 
   - id: hfp-spa-1.6.11
     name: "Patched libspa-bluez5 tied to the image PipeWire spa plugin"
-    why: "Stock spa ignores bluez5.hfphsp-backend-native-modem-service, so Tesla ATD never reaches the HFP bridge. The overlay is only enabled when the system plugin hash matches stock.sha256. After the 28 Nov 1.6.9-2 to 1.6.11-2 update the guard disabled the 1.6.9 overlay; this item is the 1.6.11 rebuild. 5 Dec image 0.26.1205.1 moved libspa-0.2-bluetooth to 1.6.12-1. The overlay was rebuilt on that source; the stripped plugin is byte-identical to the 1.6.11 overlay, so only the stock hash changes."
+    why: "Stock spa ignores bluez5.hfphsp-backend-native-modem-service, so Tesla ATD never reaches the HFP bridge. The overlay is only enabled when the system plugin hash matches a stock.sha256 line. The phone overlay since 1 Dec 2026 is patch set spa-hfp-0001-0002-0003 (AT+CHLD=0 releases held/waiting only). A rebuild of that set on PipeWire 1.6.12-1 strips to the same bytes, so both stock hashes use spa-0.2."
     branch: "fix/hfp-spa-1.6.11"
     commit: "325cb023"
-    where: "/var/lib/fp5-oot/spa-hfp/spa-0.2/bluez5/libspa-bluez5.so and stock.sha256; guard /var/lib/fp5-oot/bin/fp5-hfp-spa-guard"
+    where: "/var/lib/fp5-oot/spa-hfp/spa-0.2/bluez5/libspa-bluez5.so and stock.sha256; guard /var/lib/fp5-oot/bin/fp5-hfp-spa-guard; patches audio/hfp-call-control/pipewire/"
     upstreamable: later
     upstreamable_reason: "0001 (service key) can be proposed upstream. The overlay and spa-guard are the carried local piece and stay version-tied to the Debian spa plugin."
     scope: on-device
     required: true
     status_on_phone_20261130: present
-    note: "Installed 30 Nov 2026 18:04 on lab FP5. Re-pinned 5 Dec 2026 for image 0.26.1205.1 / libspa-0.2-bluetooth 1.6.12-1 (system plugin sha256 185c8fa8…, matches Debian 1.6.12-1 and the image file). Overlay sha256 stays 11cc77b8… (build-id 599c3578edc35ed5c0b28c49385a47d266980bc8); the overlay file on the phone does not need to be replaced. The guard is WirePlumber ExecStartPre only, so a stock.sha256 write does not affect the running session, but a WirePlumber restart would. The previous guard (sha prefix 6f67aa85) uses the first cut field of the whole file, so two lines never match. The 1205.1 install installs audio/hfp-call-control/fp5-hfp-spa-guard (sha256 7c58568e94364a8f814ee353a8d0728b5edea748bd0d81c48628afeab1ba936a), which accepts the first field of any line, and writes both fb77317b… (1.6.11-2) and 185c8fa8… (1.6.12-1) before reboot. Either slot keeps HFP, including a boot back to 0.26.1127.2. Id stays hfp-spa-1.6.11."
+    note: "Phone overlay sha256 5a889baf… (1051616 bytes, build-id e1da7a31586d11f946c0ae66a6371602625ba822) was built 1 Dec 2026 18:13 and installed 18:28. It is 0001+0002 plus 0003. The 30 Nov file 11cc77b8… is 0001+0002 only and is not the pin. The 5 Dec 1.6.12-1 rebuild of 0001+0002+0003 is byte-identical (stripped and unstripped), so the install does not replace the file. stock.sha256 lists fb77317b… (1.6.11-2, spa-0.2) and 185c8fa8… (1.6.12-1, spa-0.2). The guard sha256 prefix a0bf1aa6 selects the line's overlay dir. Id stays hfp-spa-1.6.11. Patch set spa-hfp-0001-0002-0003 sha256 203af980b13e2049a2726e01ed33df1a33d6f6ca81c21d4521d9297319a04ed9."
     checks:
-      - kind: exists
-        path: /usr/lib/aarch64-linux-gnu/spa-0.2/bluez5/libspa-bluez5.so
-        sha256: 185c8fa8d01171b8c05eb0eea90b33e09ee4b4c0fc7e767c304cc3929041c58d
-      - kind: text
-        path: /var/lib/fp5-oot/spa-hfp/stock.sha256
-        contains:
-          - "185c8fa8d01171b8c05eb0eea90b33e09ee4b4c0fc7e767c304cc3929041c58d"
-      - kind: exists
-        path: /var/lib/fp5-oot/spa-hfp/spa-0.2/bluez5/libspa-bluez5.so
-        sha256: 11cc77b8d756e47c28f856229ff5c60c6defe3f5e553caf9d1838bac162ed73d
-      - kind: bytes
-        path: /var/lib/fp5-oot/spa-hfp/spa-0.2/bluez5/libspa-bluez5.so
+      - kind: spa-overlay
+        patch_set_id: spa-hfp-0001-0002-0003
+        patch_set_sha256: 203af980b13e2049a2726e01ed33df1a33d6f6ca81c21d4521d9297319a04ed9
+        patch_dirs:
+          - audio/hfp-call-control/pipewire/1.6.11
+          - audio/hfp-call-control/pipewire/1.6.12
+        build_record: audio/hfp-call-control/spa-hfp-build.yaml
+        sys_plugin: /usr/lib/aarch64-linux-gnu/spa-0.2/bluez5/libspa-bluez5.so
+        stock_file: /var/lib/fp5-oot/spa-hfp/stock.sha256
+        oot: /var/lib/fp5-oot/spa-hfp
         contains:
           - "bluez5.hfphsp-backend-native-modem-service"
           - "Using ModemManager-compatible service"
           - "fp5: car sent %s"
+          - "fp5: AT+CHLD=0: %s"
+          - mm_release_held_waiting
+        builds:
+          - stock_sha256: fb77317b6a8e4d54185ee597c3e7c823fb48d8bddba3d3c1d413f017c3a62690
+            overlay_sha256: 5a889baf795b1493cfacf54cacb151222306d5069a156ee85eed638223c9dd71
+            rel: spa-0.2/bluez5/libspa-bluez5.so
+            pipewire: "1.6.11-2"
+          - stock_sha256: 185c8fa8d01171b8c05eb0eea90b33e09ee4b4c0fc7e767c304cc3929041c58d
+            overlay_sha256: 5a889baf795b1493cfacf54cacb151222306d5069a156ee85eed638223c9dd71
+            rel: spa-0.2/bluez5/libspa-bluez5.so
+            pipewire: "1.6.12-1"
 
   - id: ringback
     name: "Local ringback tone"

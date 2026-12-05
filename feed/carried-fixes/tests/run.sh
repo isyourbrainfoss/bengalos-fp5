@@ -44,6 +44,36 @@ if re.search(lmk, "ro.lmk.use_minfree_levels = false\n") is None:
 req = [i["id"] for i in data["items"] if i["required"]]
 if "mm-keep-ims-bearer" not in req or len(req) < 40:
     raise SystemExit("required set looks wrong: %s" % len(req))
+spa = next(i for i in data["items"] if i["id"] == "hfp-spa-1.6.11")
+checks = spa["checks"]
+if len(checks) != 1 or checks[0].get("kind") != "spa-overlay":
+    raise SystemExit("hfp-spa-1.6.11 must be one spa-overlay check")
+ck = checks[0]
+want_set = "203af980b13e2049a2726e01ed33df1a33d6f6ca81c21d4521d9297319a04ed9"
+want_ov = "5a889baf795b1493cfacf54cacb151222306d5069a156ee85eed638223c9dd71"
+if ck.get("patch_set_id") != "spa-hfp-0001-0002-0003" or ck.get("patch_set_sha256") != want_set:
+    raise SystemExit("hfp spa patch set pin drifted")
+stocks = {}
+for b in ck["builds"]:
+    stocks[b["stock_sha256"]] = b["overlay_sha256"]
+    if b["overlay_sha256"] != want_ov or b["rel"] != "spa-0.2/bluez5/libspa-bluez5.so":
+        raise SystemExit("hfp spa build pin drifted: %r" % (b,))
+if stocks.get("fb77317b6a8e4d54185ee597c3e7c823fb48d8bddba3d3c1d413f017c3a62690") != want_ov:
+    raise SystemExit("1.6.11 stock is not pinned to the phone overlay")
+if stocks.get("185c8fa8d01171b8c05eb0eea90b33e09ee4b4c0fc7e767c304cc3929041c58d") != want_ov:
+    raise SystemExit("1.6.12 stock is not pinned to the phone overlay")
+if "11cc77b8d756e47c28f856229ff5c60c6defe3f5e553caf9d1838bac162ed73d" in stocks.values():
+    raise SystemExit("0001+0002-only overlay is still a pin")
+for rel in ck["patch_dirs"]:
+    got = m.patch_dir_sha(root / rel)
+    if got != want_set:
+        raise SystemExit("patch dir %s is %s" % (rel, got))
+rec = m.parse_yaml((root / ck["build_record"]).read_text())
+if rec.get("patch_set_sha256") != want_set or rec.get("patch_set_id") != "spa-hfp-0001-0002-0003":
+    raise SystemExit("build record patch set drifted")
+by = {row["stock_sha256"]: row["overlay_sha256"] for row in rec["overlays"]}
+if by != stocks:
+    raise SystemExit("build record overlays != manifest: %r" % (by,))
 PY
 
 say "manifest loads and docs name every id"
@@ -517,5 +547,178 @@ set -e
 [ "$rc" = 1 ] || fail "masked usr transfer exit $rc: $out"
 echo "$out" | grep -q 'not a regular file' || fail "dev-null mask was accepted: $out"
 say "/dev/null transfer mask fails fp5-usr-transfers-live"
+
+# --- hfp spa overlay: patch set, both stock hashes, fail closed ---
+EMPTY=$TMP/spa-empty
+mkdir -p "$EMPTY"
+set +e
+out=$("$CHECK" --tree "$EMPTY" --all-scopes --only hfp-spa-1.6.11 --root "$EMPTY")
+rc=$?
+set -e
+[ "$rc" = 1 ] || fail "empty spa root exit $rc: $out"
+echo "$out" | grep -q 'system libspa-bluez5.so missing' || fail "patch set did not pass before the plugin check: $out"
+say "hfp spa patch set and build record match; missing plugin still fails"
+
+python3 - "$CHECK" "$TMP" << 'PY' || fail "synthetic spa-overlay cases"
+import hashlib, subprocess, sys, textwrap
+from pathlib import Path
+check, tmp = sys.argv[1:]
+tmp = Path(tmp)
+pdir = tmp / "patches"
+pdir.mkdir()
+(pdir / "0001-a.patch").write_text("--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new line\n")
+(pdir / "0002-b.patch").write_text("--- a/y\n+++ b/y\n@@ -1 +1 @@\n-nope\n+yep\n")
+
+def delta(path):
+    lines = []
+    for line in path.read_text().splitlines():
+        if line.startswith("+++") or line.startswith("---"):
+            continue
+        if line.startswith("+") or line.startswith("-"):
+            lines.append(line)
+    return ("\n".join(lines) + "\n").encode()
+
+h = hashlib.sha256()
+for p in sorted(pdir.glob("*.patch")):
+    h.update(p.name.encode() + b"\n")
+    h.update(delta(p))
+pset = h.hexdigest()
+stock_a = hashlib.sha256(b"stock-a").hexdigest()
+stock_b = hashlib.sha256(b"stock-b").hexdigest()
+ov_a = hashlib.sha256(b"overlay-a-chld").hexdigest()
+ov_b = hashlib.sha256(b"overlay-b-chld").hexdigest()
+root = tmp / "spa-root"
+plug = root / "usr/lib/aarch64-linux-gnu/spa-0.2/bluez5"
+oot = root / "var/lib/fp5-oot/spa-hfp"
+(plug).mkdir(parents=True)
+(oot / "spa-0.2/bluez5").mkdir(parents=True)
+(oot / "spa-1.6.12/spa-0.2/bluez5").mkdir(parents=True)
+(plug / "libspa-bluez5.so").write_bytes(b"stock-a")
+(oot / "spa-0.2/bluez5/libspa-bluez5.so").write_bytes(b"overlay-a-chld")
+(oot / "stock.sha256").write_text(stock_a + "  pipewire-a  spa-0.2\n")
+rec = tmp / "spa-build.yaml"
+rec.write_text(textwrap.dedent(f"""\
+    patch_set_id: test-set
+    patch_set_sha256: {pset}
+    overlays:
+      - stock_sha256: {stock_a}
+        overlay_sha256: {ov_a}
+      - stock_sha256: {stock_b}
+        overlay_sha256: {ov_b}
+"""))
+man = tmp / "spa.yaml"
+def write_man(set_sha):
+    man.write_text(textwrap.dedent(f"""\
+        schema: 1
+        items:
+          - id: hfp-spa-1.6.11
+            name: spa
+            why: test
+            where: test
+            upstreamable: no
+            scope: on-device
+            required: true
+            status_on_phone_20261126: present
+            checks:
+              - kind: spa-overlay
+                patch_set_id: test-set
+                patch_set_sha256: {set_sha}
+                patch_dirs:
+                  - {pdir}
+                build_record: {rec}
+                oot: /var/lib/fp5-oot/spa-hfp
+                contains:
+                  - "chld"
+                builds:
+                  - stock_sha256: {stock_a}
+                    overlay_sha256: {ov_a}
+                    rel: spa-0.2/bluez5/libspa-bluez5.so
+                  - stock_sha256: {stock_b}
+                    overlay_sha256: {ov_b}
+                    rel: spa-1.6.12/spa-0.2/bluez5/libspa-bluez5.so
+    """))
+
+def run():
+    r = subprocess.run([check, "--manifest", str(man), "--tree", str(root), "--all-scopes", "--only", "hfp-spa-1.6.11", "--root", str(root)],
+                       text=True, capture_output=True)
+    return r.returncode, r.stdout + r.stderr
+
+write_man(pset)
+rc, out = run()
+if rc != 0:
+    raise SystemExit("happy 1.6.11-shaped root failed: " + out)
+# the other build's file is absent: still ok
+(oot / "spa-1.6.12/spa-0.2/bluez5/libspa-bluez5.so").write_bytes(b"overlay-WRONG")
+rc, out = run()
+if rc == 0 or "not the pinned hash" not in out:
+    raise SystemExit("wrong second overlay was accepted: " + out)
+(oot / "spa-1.6.12/spa-0.2/bluez5/libspa-bluez5.so").unlink()
+(plug / "libspa-bluez5.so").write_bytes(b"stock-unknown")
+rc, out = run()
+if rc == 0 or "not a pinned stock build" not in out:
+    raise SystemExit("unknown stock was accepted: " + out)
+(plug / "libspa-bluez5.so").write_bytes(b"stock-b")
+(oot / "stock.sha256").write_text(
+    stock_a + "  pipewire-a  spa-0.2\n" + stock_b + "  pipewire-b  spa-1.6.12/spa-0.2\n")
+(oot / "spa-1.6.12/spa-0.2/bluez5/libspa-bluez5.so").write_bytes(b"overlay-b-chld")
+rc, out = run()
+if rc != 0:
+    raise SystemExit("second stock line failed: " + out)
+(oot / "spa-0.2/bluez5/libspa-bluez5.so").write_bytes(b"overlay-a-OLD")
+rc, out = run()
+if rc == 0 or "not the pinned hash" not in out:
+    raise SystemExit("stale first overlay was accepted while stock b is running: " + out)
+(oot / "spa-0.2/bluez5/libspa-bluez5.so").write_bytes(b"overlay-a-chld")
+(pdir / "0002-b.patch").write_text("--- a/y\n+++ b/y\n@@ -1 +1 @@\n-nope\n+CHANGED\n")
+rc, out = run()
+if rc == 0 or "patch set" not in out:
+    raise SystemExit("changed patch set was accepted: " + out)
+(pdir / "0002-b.patch").write_text("--- a/y\n+++ b/y\n@@ -1 +1 @@\n-nope\n+yep\n")
+rec.write_text(rec.read_text().replace(ov_b, "0" * 64))
+rc, out = run()
+if rc == 0 or "not the manifest pin" not in out:
+    raise SystemExit("build record mismatch was accepted: " + out)
+print("synthetic spa-overlay ok")
+PY
+say "spa-overlay fails a different patch set, a stale overlay, and an unknown stock hash"
+
+# Desk copies of the real plugin, when this machine has them.
+CHLD=""
+for c in \
+  /home/kb/repos/grok_build/fp5/artifacts/release-0.26.1205.1/spa-hfp-1.6.12/libspa-bluez5.so \
+  /home/kb/fp5-spa-1611/libspa-bluez5.so.chld
+do
+  if [ -f "$c" ]; then CHLD=$c; break; fi
+done
+STOCK11=/home/kb/repos/grok_build/fp5/internal-install/upstream-sc7280/artifacts/usr-extract-1127.1/lib/aarch64-linux-gnu/spa-0.2/bluez5/libspa-bluez5.so
+OLDONLY=""
+for c in \
+  /home/kb/repos/grok_build/fp5/artifacts/release-0.26.1205.1/spa-hfp/libspa-bluez5.so.0001-0002 \
+  /home/kb/fp5-spa-1611/libspa-bluez5.so.patched
+do
+  if [ -f "$c" ]; then OLDONLY=$c; break; fi
+done
+if [ -n "$CHLD" ] && [ -f "$STOCK11" ]; then
+  R=$TMP/spa-phone
+  mkdir -p "$R/usr/lib/aarch64-linux-gnu/spa-0.2/bluez5" "$R/var/lib/fp5-oot/spa-hfp/spa-0.2/bluez5"
+  cp -a "$STOCK11" "$R/usr/lib/aarch64-linux-gnu/spa-0.2/bluez5/libspa-bluez5.so"
+  cp -a "$CHLD" "$R/var/lib/fp5-oot/spa-hfp/spa-0.2/bluez5/libspa-bluez5.so"
+  printf '%s  pipewire-1.6.11-2\n' fb77317b6a8e4d54185ee597c3e7c823fb48d8bddba3d3c1d413f017c3a62690 \
+    > "$R/var/lib/fp5-oot/spa-hfp/stock.sha256"
+  out=$("$CHECK" --tree "$R" --all-scopes --only hfp-spa-1.6.11 --root "$R") || fail "phone-shaped 5a889baf root failed: $out"
+  echo "$out" | grep -q 'SUMMARY: required=1 passed=1 missing=0 skipped=0' || fail "phone-shaped summary: $out"
+  if [ -n "$OLDONLY" ]; then
+    cp -a "$OLDONLY" "$R/var/lib/fp5-oot/spa-hfp/spa-0.2/bluez5/libspa-bluez5.so"
+    set +e
+    out=$("$CHECK" --tree "$R" --all-scopes --only hfp-spa-1.6.11 --root "$R")
+    rc=$?
+    set -e
+    [ "$rc" = 1 ] || fail "11cc77b8 overlay was accepted: $out"
+    echo "$out" | grep -q '11cc77b8' || fail "11cc77b8 was not named: $out"
+  fi
+  say "real 5a889baf overlay passes; 11cc77b8 does not"
+else
+  say "real spa plugin fixture not on this machine; synthetic cases still ran"
+fi
 
 echo "ALL TESTS PASSED"

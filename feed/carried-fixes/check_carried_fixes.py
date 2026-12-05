@@ -1093,6 +1093,182 @@ def check_uki_kconfig(check, ctx):
     return "ok", "", None
 
 
+def repo_root():
+    """Checkout that contains the patch files. None when the checker was copied alone."""
+    here = Path(__file__).resolve()
+    if here.name != "check_carried_fixes.py" or here.parent.name != "carried-fixes":
+        return None
+    cand = here.parents[2]
+    if (cand / "feed/carried-fixes/manifest.yaml").is_file():
+        return cand
+    return None
+
+
+def patch_delta_bytes(path):
+    """Added and removed patch lines only, so a context-only retarget stays the same set."""
+    lines = []
+    text = path.read_text(encoding="utf-8", errors="replace")
+    for line in text.splitlines():
+        if line.startswith("+++") or line.startswith("---"):
+            continue
+        if line.startswith("+") or line.startswith("-"):
+            lines.append(line)
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def patch_dir_sha(directory):
+    h = hashlib.sha256()
+    patches = sorted(Path(directory).glob("*.patch"))
+    if not patches:
+        return None
+    for p in patches:
+        h.update(p.name.encode("utf-8") + b"\n")
+        h.update(patch_delta_bytes(p))
+    return h.hexdigest()
+
+
+def check_spa_overlay(check, ctx):
+    """Each stock plugin hash must load the overlay built from one patch set.
+
+    In a repo checkout the patch directories and the build record must carry
+    that set. A staged record from a different set fails here. On the phone
+    the checker is copied without the patches, so only the pinned hashes run.
+    The running system plugin selects one build. That overlay must match.
+    Another build's file, if it is already on disk, must match too.
+    """
+    builds = check.get("builds") or []
+    if not isinstance(builds, list) or not builds:
+        return "missing", "spa-overlay has no builds", None
+    want_set = str(check.get("patch_set_sha256") or "").lower()
+    want_id = str(check.get("patch_set_id") or "")
+    if not want_set or not want_id:
+        return "missing", "spa-overlay missing patch_set_id or patch_set_sha256", None
+    root = repo_root()
+    if root is not None:
+        dirs = check.get("patch_dirs") or []
+        if not isinstance(dirs, list) or not dirs:
+            return "missing", "spa-overlay missing patch_dirs", None
+        for rel in dirs:
+            d = root / str(rel)
+            if not d.is_dir():
+                return "missing", f"patch dir missing: {rel}", None
+            got = patch_dir_sha(d)
+            if got != want_set:
+                return "missing", (
+                    f"patch set {rel} is {(got or '?')[:12]}..., expected {want_set[:12]}..."
+                ), None
+        rec_rel = check.get("build_record")
+        if not rec_rel:
+            return "missing", "spa-overlay missing build_record", None
+        rec_path = Path(str(rec_rel))
+        if not rec_path.is_absolute():
+            rec_path = root / rec_path
+        if not rec_path.is_file():
+            return "missing", f"build record missing: {rec_rel}", None
+        try:
+            rec = parse_yaml(rec_path.read_text(encoding="utf-8"))
+        except (OSError, ManifestError) as e:
+            return "missing", f"build record: {e}", None
+        if not isinstance(rec, dict):
+            return "missing", "build record is not a map", None
+        if str(rec.get("patch_set_id") or "") != want_id:
+            return "missing", "build record patch_set_id does not match the manifest", None
+        if str(rec.get("patch_set_sha256") or "").lower() != want_set:
+            return "missing", "build record patch set is not the phone overlay's patch set", None
+        rec_over = rec.get("overlays") or []
+        if not isinstance(rec_over, list):
+            return "missing", "build record overlays is not a list", None
+        by_stock = {}
+        for row in rec_over:
+            if not isinstance(row, dict):
+                return "missing", "build record overlay is not a map", None
+            by_stock[str(row.get("stock_sha256") or "").lower()] = str(
+                row.get("overlay_sha256") or ""
+            ).lower()
+        for b in builds:
+            st = str(b.get("stock_sha256") or "").lower()
+            ov = str(b.get("overlay_sha256") or "").lower()
+            if by_stock.get(st) != ov:
+                return "missing", f"staged overlay for stock {st[:12]}... is not the manifest pin", None
+    sys_path = locate(
+        ctx,
+        check.get("sys_plugin") or "/usr/lib/aarch64-linux-gnu/spa-0.2/bluez5/libspa-bluez5.so",
+    )
+    if sys_path is None or classify_stat(sys_path) != "ok":
+        return "missing", "system libspa-bluez5.so missing", None
+    have, err = sha_full(sys_path)
+    if err:
+        return "unreadable", f"unreadable: {sys_path}", None
+    match = None
+    for b in builds:
+        if str(b.get("stock_sha256") or "").lower() == have:
+            match = b
+            break
+    if match is None:
+        return "missing", f"system libspa-bluez5.so {have[:12]}... is not a pinned stock build", None
+    stock_file = locate(ctx, check.get("stock_file") or "/var/lib/fp5-oot/spa-hfp/stock.sha256")
+    if stock_file is None or classify_stat(stock_file) != "ok":
+        return "missing", "stock.sha256 missing", None
+    data, err = read_bytes(stock_file)
+    if err or data is None:
+        return ("unreadable" if err == "unreadable" else "missing"), f"stock.sha256: {err}", None
+    rel = str(match.get("rel") or "")
+    if "/bluez5/" not in rel:
+        return "missing", "build rel has no bluez5 component", None
+    plugin_dir = rel.split("/bluez5/", 1)[0]
+    found_line = False
+    line_dir = None
+    for line in data.decode("utf-8", "replace").splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        parts = s.split()
+        if not parts or parts[0].lower() != have:
+            continue
+        found_line = True
+        if len(parts) >= 3:
+            line_dir = parts[2]
+        break
+    if not found_line:
+        return "missing", "stock.sha256 does not list the running stock plugin hash", None
+    if line_dir is None:
+        if plugin_dir != "spa-0.2":
+            return "missing", "stock.sha256 line has no overlay dir for a non-default build", None
+    elif line_dir != plugin_dir:
+        return "missing", f"stock.sha256 overlay dir {line_dir} is not {plugin_dir}", None
+    oot = str(check.get("oot") or "/var/lib/fp5-oot/spa-hfp").rstrip("/")
+    overlay_path = locate(ctx, oot + "/" + rel)
+    if overlay_path is None or classify_stat(overlay_path) != "ok":
+        return "missing", f"overlay missing for this stock hash: {oot}/{rel}", None
+    odig, err = sha_full(overlay_path)
+    if err:
+        return "unreadable", f"unreadable: {overlay_path}", None
+    want_ov = str(match.get("overlay_sha256") or "").lower()
+    if odig != want_ov:
+        return "missing", (
+            f"overlay sha256 is {odig[:12]}..., expected {want_ov[:12]}... for this stock plugin"
+        ), None
+    body, err = read_bytes(overlay_path)
+    if err or body is None:
+        return "unreadable", f"unreadable: {overlay_path}", None
+    for needle in check.get("contains") or []:
+        if str(needle).encode("utf-8") not in body:
+            return "missing", f"overlay lacks {needle!r}", None
+    for b in builds:
+        if b is match:
+            continue
+        brel = str(b.get("rel") or "")
+        other = locate(ctx, oot + "/" + brel)
+        if other is None or classify_stat(other) != "ok":
+            continue
+        dig, err = sha_full(other)
+        if err:
+            return "unreadable", f"unreadable: {other}", None
+        if dig != str(b.get("overlay_sha256") or "").lower():
+            return "missing", f"other overlay {brel} is {dig[:12]}..., not the pinned hash", None
+    return "ok", "", None
+
+
 def run_check(item, check, ctx):
     kind = check.get("kind")
     warn = None
@@ -1112,6 +1288,8 @@ def run_check(item, check, ctx):
         state, msg = check_unit(check, ctx)
     elif kind == "dropin":
         state, msg = check_dropin(check, ctx)
+    elif kind == "spa-overlay":
+        state, msg, _ = check_spa_overlay(check, ctx)
     elif kind == "gsettings":
         state, msg, warn = check_gsettings(check, ctx)
     elif kind == "uki-cmdline":

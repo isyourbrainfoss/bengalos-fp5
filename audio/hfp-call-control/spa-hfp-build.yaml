@@ -1,0 +1,21 @@
+# Build record for patch set spa-hfp-0001-0002-0003.
+# The checker requires this id and hash to match feed/carried-fixes/manifest.yaml.
+# Stripped and unstripped bytes of the two builds are identical, so both
+# stock plugins load spa-0.2/bluez5/libspa-bluez5.so. Do not pin 11cc77b8:
+# that file is 0001+0002 only (30 Nov 2026) and lacks AT+CHLD=0 held/waiting.
+patch_set_id: spa-hfp-0001-0002-0003
+patch_set_sha256: 203af980b13e2049a2726e01ed33df1a33d6f6ca81c21d4521d9297319a04ed9
+overlays:
+  - stock_sha256: fb77317b6a8e4d54185ee597c3e7c823fb48d8bddba3d3c1d413f017c3a62690
+    overlay_sha256: 5a889baf795b1493cfacf54cacb151222306d5069a156ee85eed638223c9dd71
+    unstripped_sha256: e15e8d11a1259566bd9248311fcfb09e40718d5998481290e43270b39aefd33d
+    pipewire: "1.6.11-2"
+    rel: spa-0.2/bluez5/libspa-bluez5.so
+    built: "2026-12-01 18:13 incremental ninja on the 30 Nov tree; reproduced 2026-12-05"
+  - stock_sha256: 185c8fa8d01171b8c05eb0eea90b33e09ee4b4c0fc7e767c304cc3929041c58d
+    overlay_sha256: 5a889baf795b1493cfacf54cacb151222306d5069a156ee85eed638223c9dd71
+    unstripped_sha256: e15e8d11a1259566bd9248311fcfb09e40718d5998481290e43270b39aefd33d
+    pipewire: "1.6.12-1"
+    rel: spa-0.2/bluez5/libspa-bluez5.so
+    built: "2026-12-05 debian:forky dpkg-buildpackage -a arm64 pipewire 1.6.12-1"
+    build_id: e1da7a31586d11f946c0ae66a6371602625ba822
