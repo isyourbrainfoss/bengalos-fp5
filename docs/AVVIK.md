@@ -1,7 +1,7 @@
 # FP5 BengalOS – avviksdokument (ikke-standard oppsett)
 
 Telefon: lab-FP5, maskin «phosh» (bruker fp5), BengalOS fra intern UFS (A/B via systemd-sysupdate fra isyourbrainfoss/bengalos-fp5 fp5-feed).
-Sist oppdatert: 3. des 2026 kl. 23:27 (norsk tid, Europe/Oslo). Nye avvik legges øverst i sin seksjon.
+Sist oppdatert: 5. des 2026 kl. 12:30 (norsk tid, Europe/Oslo). Nye avvik legges øverst i sin seksjon.
 Prinsipp: alt som avviker fra offisiell BengalOS står her med plassering, hvorfor og hvordan det fjernes.
 
 ## 1. Bil / Tesla (Bluetooth)
@@ -1012,3 +1012,18 @@ Nedlastet `Grok_Bot_1.6.0.AppImage` fra feeden `https://api2.cursor.sh/updates/a
 **Bør sjekkes:** at tilgangen overlever neste Waydroid-restart/omstart, og at nye filer fra Android får standard-ACL-en.
 
 **Backup:** `~/.local/share/waydroid-media-acl.backup` (utdata fra `getfacl -R -p` på `media`). Tilbake: `run0 sh -c 'cd /home/fp5/.local/share/waydroid/data/media && setfacl -R -x u:60434 . && find . -type d -exec setfacl -x d:u:60434 {} + ; rm -f ~/Waydroid'` (fjerner kun fp5-oppføringene; ikke bruk `setfacl -k`, den fjerner også Androids egne standard-ACL-er), eller full gjenoppretting: `cd /home/fp5/.local/share/waydroid/data/media && run0 setfacl --restore=/home/fp5/.local/share/waydroid-media-acl.backup`.
+
+## 2026-12-05 12:17 — Modem-vakthund: RAT-logg installert, fp5-health synket; 2G+hotspot-dytt klar men IKKE installert (Kristian: «når jeg kjører bil vil jeg ha nett så fort som mulig» t1382u)
+
+**Hvorfor:** Garasjehendelsen 5. des (11:06–11:21): etter manglende dekning satt modemet ca. 11,5 min på 2G med PS attached. Vakthunden var korrekt idle, men journalen hadde ingen RAT-sporing. Se `fp5/notes/MODEM-GARAGE-20261205.md`.
+
+**Endret på telefonen (installert 12:17, Kristians godkjenning):**
+- `/var/lib/fp5-oot/modem-watchdog/fp5-modem-ps-watchdog`: logger hvert RAT-bytte (gsm/umts/lte/5gnr) og registreringsendring som `rat: tech=… reg=… ps=… signal=…% wwan=… state=…`, pluss RAT ved oppstart. Samme 15 s `mmcli -K`-runde, ingen ekstra kall, ingen atferdsendring. sha256 `33a3a0bc…058a`. Commit `7beb877` på `fix/mobile-data-recovery`.
+- `/etc/systemd/system/fp5-modem-ps-watchdog.service`: `Documentation=` er bare repo-URL (fjerner «Invalid URL»-advarselen). sha256 `56248384…42a0`.
+- Bare vakthund-tjenesten restartet. Ingen modem-restart, ingen mobildata-bryter, ingen endring i krasj-vakthunder eller fp5-periodic-wake.
+- Backup og tilbakerulling: `/var/lib/fp5-backup/20261205-modem-rat-log/20261205T121704/` (`run0 sh …/rollback.sh`, legger tilbake 28.11-versjonen og restarter bare vakthunden).
+- Verifisert: tjenesten `active`, oppstartslinje `rat: tech=lte,5gnr reg=home ps=attached …`.
+
+**fp5-health (12:19 varslet feil):** brukerens kopi av garden (`~/.local/share/fp5-health/manifest.yaml`) forventet fortsatt 28.11-hashene. Kun `modem-ps-watchdog`-oppføringen synket til carried-fixes `0d9fd80` (commit, navn, why, to sha256, `Documentation=`-linje). Backup: `~/.local/state/fp5-health/backup-20261205T1225-manifest/manifest.yaml.before`. `fp5-health` kjørt som fp5 12:21: ok (50 passert, 0 mangler, 3 hoppet over), ingen ny varsling.
+
+**Klar, IKKE installert (venter på «nå»):** 2G+hotspot-dytt, `fix/mobile-data-recovery` `eb7d8f6`, binær `4f4bfd2c…dcaa`. Når kun gsm/umts rapporteres, modemet er registrert, mobildata på, en Wi-Fi-tilkobling i AP-modus (bil-hotspot) er aktiv og ingen samtale pågår i 20 s sammenhengende, kjører vakthunden `mmcli -m any --3gpp-register-home`. Aldri modem-restart, modusendring eller mobildata-bryter. Backoff 60/120/240 s, deretter hvert 240. s, maks 6 per time, nullstilles ved lte/5gnr eller når hotspot stopper. Hvert dytt og utfall logges som `rat: nudge N …`. Poll 5 s i den tilstanden, ellers 15 s. Bunt: `/home/fp5/fp5-mdr-2g-nudge/`. Første `run0` 12:25 timet ut i polkit, telefonen er uendret. Kommando: `timeout 90 run0 sh -c 'sh /home/fp5/fp5-mdr-2g-nudge/update-watchdog.sh --apply'`. Backup/rollback etter install: `/var/lib/fp5-backup/20261205-modem-2g-nudge/<ts>/rollback.sh`. Carried-fixes guard: `feat/carried-fixes-guard` `596180c` forventer allerede ny hash (`4f4bfd2c…dcaa`), så fp5-health vil feile til dyttet er installert (design); synk telefonens health-kopi samtidig med installasjonen.
