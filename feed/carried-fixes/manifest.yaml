@@ -454,7 +454,7 @@ items:
       - kind: exists
         path: /var/lib/fp5-oot/bin/fp5-hfp-spa-guard
         executable: true
-        last_known_sha256_prefix: "6f67aa85"
+        last_known_sha256_prefix: "7c58568e"
       - kind: unit
         name: fp5-hfp-modem-bridge.service
         user: true
@@ -533,7 +533,7 @@ items:
     scope: on-device
     required: true
     status_on_phone_20261126: present
-    note: "Lives in /var, /etc and the home, so a usr/A-B update keeps it. /var/lib/fp5-oot/coverart/obexd is the per-image selector (feat/car-coverart 99f7289, sha e674c4c3…) that runs obexd-$VERSION_ID and falls back to stock obexd. bluetoothd 7d87d637… and fp5-coverart-prepare 11268d10… are unchanged. 28 Nov 10:51 (Kristian t1123u): user drop-in gained WantedBy=default.target (sha f73b0b5e…). 30 Nov (Kristian t1189u): feat/car-coverart-pbap-history a7b9a98 builds obexd-0.26.1127.2 867495ef… with gnome-calls ich/och/mch/cch plus cover art (EDS .so.5/.28 + libsqlite3). Staged at ~/fp5-coverart-pbap-staging/; not swapped in until run0 install-obexd-version.sh. Until then the running 1127.2 binary is still 090e06f5… (cover art only). The versioned-binary check requires the cover-art marker, not an exact sha, so both hashes pass. Every new image needs its own obexd-<VERSION_ID>."
+    note: "Lives in /var, /etc and the home, so a usr/A-B update keeps it. /var/lib/fp5-oot/coverart/obexd is the per-image selector (feat/car-coverart 99f7289, sha e674c4c3…) that runs obexd-$VERSION_ID and falls back to stock obexd. bluetoothd 7d87d637… and fp5-coverart-prepare 11268d10… are unchanged. 28 Nov 10:51 (Kristian t1123u): user drop-in gained WantedBy=default.target (sha f73b0b5e…). 30 Nov (Kristian t1189u): feat/car-coverart-pbap-history a7b9a98 builds obexd-0.26.1127.2 867495ef… with gnome-calls ich/och/mch/cch plus cover art (EDS .so.5/.28 + libsqlite3). That file was staged at ~/fp5-coverart-pbap-staging/ and is not a feed sysext. 5 Dec 2026 the same patches were linked against the 0.26.1205.1 usr (EDS 3.62.2-1, same sonames). obexd-0.26.1205.1 is byte-identical, sha256 867495effb27945da55a9a1ca26d90dda4896e50775166bbde270fdd1b1281e0. The 1205.1 install places that file next to the selector and leaves obexd-0.26.1127.2 in place. The versioned-binary check requires the cover-art marker, not an exact sha, because each image has its own file. Every new image needs its own obexd-<VERSION_ID>."
     checks:
       - kind: exists
         path: /var/lib/fp5-oot/coverart/bluetoothd
@@ -1057,7 +1057,7 @@ items:
     scope: on-device
     required: true
     status_on_phone_20261130: present
-    note: "Installed 30 Nov 2026 18:04 on lab FP5. Re-pinned 5 Dec 2026 for image 0.26.1205.1 / libspa-0.2-bluetooth 1.6.12-1 (system plugin sha256 185c8fa8…, matches Debian 1.6.12-1 and the image file). Overlay sha256 stays 11cc77b8… (build-id 599c3578edc35ed5c0b28c49385a47d266980bc8); cmp against the 1.6.11 overlay was identical, including the extra dbus_validate_bus_name import. The phone still has stock.sha256 fb77317b… until a separate install, so the guard will disable the overlay after this usr update until stock.sha256 is replaced. The overlay file itself does not need to be replaced. Id stays hfp-spa-1.6.11. Rollback of the 30 Nov install: run0 sh /var/lib/fp5-backup/spa-hfp-1611-20261130T180401/rollback.sh (does not restart WirePlumber)."
+    note: "Installed 30 Nov 2026 18:04 on lab FP5. Re-pinned 5 Dec 2026 for image 0.26.1205.1 / libspa-0.2-bluetooth 1.6.12-1 (system plugin sha256 185c8fa8…, matches Debian 1.6.12-1 and the image file). Overlay sha256 stays 11cc77b8… (build-id 599c3578edc35ed5c0b28c49385a47d266980bc8); the overlay file on the phone does not need to be replaced. The guard is WirePlumber ExecStartPre only, so a stock.sha256 write does not affect the running session, but a WirePlumber restart would. The previous guard (sha prefix 6f67aa85) uses the first cut field of the whole file, so two lines never match. The 1205.1 install installs audio/hfp-call-control/fp5-hfp-spa-guard (sha256 7c58568e94364a8f814ee353a8d0728b5edea748bd0d81c48628afeab1ba936a), which accepts the first field of any line, and writes both fb77317b… (1.6.11-2) and 185c8fa8… (1.6.12-1) before reboot. Either slot keeps HFP, including a boot back to 0.26.1127.2. Id stays hfp-spa-1.6.11."
     checks:
       - kind: exists
         path: /usr/lib/aarch64-linux-gnu/spa-0.2/bluez5/libspa-bluez5.so

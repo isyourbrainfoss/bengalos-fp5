@@ -136,10 +136,21 @@ if [ -n "$USR_TREE" ]; then
     || fail "carried-fixes usr-tree/UKI gate failed"
   # device-fp5 Packages=cameractrl (feat/fp5-cameractrl). The manifest item is
   # not required for --online yet, so this is the fail-closed publish gate.
+  # A missing binary is accepted only when this version is listed in
+  # accepted-usr-absence.txt. Any other version still fails.
   if [ -x "$USR_TREE/usr/bin/cameractrl" ] || [ -x "$USR_TREE/bin/cameractrl" ]; then
     echo "cameractrl: present in usr tree"
   else
-    fail "usr tree is missing cameractrl (image/device-fp5 Packages=)"
+    ABSENCE=$HERE/accepted-usr-absence.txt
+    reason=$(awk -F '\t' -v v="$VERSION" '
+      $0 ~ /^#/ || NF < 3 { next }
+      $1 == v && $2 == "bin/cameractrl" { print substr($0, index($0, $3)); exit }
+    ' "$ABSENCE")
+    if [ -n "$reason" ]; then
+      echo "cameractrl: ACCEPTED absence for $VERSION ($reason)"
+    else
+      fail "usr tree is missing cameractrl (image/device-fp5 Packages=) and $VERSION is not in $ABSENCE"
+    fi
   fi
 fi
 

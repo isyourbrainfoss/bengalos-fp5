@@ -1,0 +1,36 @@
+#!/bin/sh
+# Writes $XDG_RUNTIME_DIR/fp5-hfp-spa.env (SPA_PLUGIN_DIR=overlay) when the
+# system libspa-bluez5.so matches a hash in stock.sha256. Each non-comment
+# line contributes its first field. One line is the previous behaviour.
+# Two lines (PipeWire 1.6.11-2 and 1.6.12-1) keep the overlay enabled on
+# both the running slot and the slot being installed, including a rollback.
+# WirePlumber runs this as ExecStartPre. It does not run on a timer.
+# A mismatch removes the env file, so WirePlumber uses the stock plugin.
+set -u
+OOT=${FP5_HFP_OOT:-/var/lib/fp5-oot/spa-hfp}
+ENV=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/fp5-hfp-spa.env
+rm -f "$ENV"
+[ -r "$OOT/stock.sha256" ] && [ -d "$OOT/spa-0.2" ] || exit 0
+SYS=$(cat "$OOT/sysdir" 2>/dev/null) || exit 0
+have=$(sha256sum "$SYS/bluez5/libspa-bluez5.so" 2>/dev/null | cut -d' ' -f1)
+if [ -z "$have" ]; then
+	logger -t fp5-hfp-spa "stock libspa-bluez5 unreadable: patched copy disabled"
+	exit 0
+fi
+ok=0
+while read -r field _rest; do
+	case "$field" in
+	"" | \#*) continue ;;
+	esac
+	if [ "$field" = "$have" ]; then
+		ok=1
+		break
+	fi
+done < "$OOT/stock.sha256"
+if [ "$ok" = 1 ]; then
+	echo "SPA_PLUGIN_DIR=$OOT/spa-0.2" > "$ENV"
+	logger -t fp5-hfp-spa "patched libspa-bluez5 enabled"
+else
+	logger -t fp5-hfp-spa "stock libspa-bluez5 changed: patched copy disabled (rebuild needed)"
+fi
+exit 0

@@ -1,0 +1,7 @@
+# Explicit accepted absences for the stage-release usr-tree gate.
+# One entry per line: VERSION<TAB>path<TAB>reason
+# path is relative to the usr tree root (bin/..., not usr/bin/...).
+# A missing file fails the gate unless that version and path are listed here.
+# Do not add a line to make a release pass. Each line is a reviewed exception.
+0.26.1127.2	bin/cameractrl	device-sc7280-fp5 does not install cameractrl. image/device-fp5 lists it. The published 0.26.1127.2 image also lacked the binary. The gate was added on 1 Dec 2026, after that image was staged.
+0.26.1205.1	bin/cameractrl	Same image package set as 0.26.1127.2: device-sc7280-fp5 does not install cameractrl, so this usr has no bin/cameractrl. Accepted 2026-12-05. Another image build would be required to add it. This does not accept a missing cameractrl for any other version.

@@ -50,7 +50,11 @@ scripts/check-carried-fixes --sysext-dir DIR --version VERSION \
 
 When `--usr-tree` is passed, the same flags run again with
 `--tree DIR --only fp5-pstore-ramoops-image`, and the script also requires
-`usr/bin/cameractrl` (or `bin/cameractrl`) in that tree.
+`usr/bin/cameractrl` (or `bin/cameractrl`) in that tree. A missing binary
+fails the gate unless that exact version is listed in
+`feed/sc7280/accepted-usr-absence.txt` with a reason. 0.26.1127.2 and
+0.26.1205.1 are listed because `device-sc7280-fp5` does not install
+cameractrl. Any other version still fails.
 
 - `fp5-volte-modules` is skipped for `7.2.8-sc7280-fp5+`.
 - `fp5-pstore-ramoops-image` checks the default cmdline, the ramoops DTB
