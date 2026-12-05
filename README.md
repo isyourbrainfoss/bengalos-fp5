@@ -65,7 +65,11 @@ Daily use, as carried in the manifest:
 
 The base is official BengalOS, Debian, and Phosh. The aim is to contribute back the smallest upstreamable pieces.
 
-Upstream's sc7280 profile is [`device-sc7280`](https://salsa.debian.org/agx/bengalos-recipes/-/tree/otter/mkosi.conf.d/mkosi.profiles/device-sc7280) on the `otter` branch of agx/bengalos-recipes (`e179ae35`, 4 December 2026). BengalOS-team [`bengalos-recipes` `main`](https://salsa.debian.org/BengalOS-team/bengalos-recipes) has no `device-sc7280` profile as of 5 December 2026. The otter profile installs `bengalos-kernel-sc7280` and lists the Fairphone 5 and SHIFT Otter devicetrees. Official [`bengalos-firmware`](https://salsa.debian.org/BengalOS-team/pkgs/bengalos-firmware/-/tree/main/sc7280/firmware/qcom/qcm6490/fairphone5) added the FP5 GPU firmware `a660_zap.mbn` the same day (`4d6cdb45`).
+BengalOS-team [`bengalos-recipes` !118](https://salsa.debian.org/BengalOS-team/bengalos-recipes/-/merge_requests/118) ("Add support for SHIFT8 / otter") merged to [`main`](https://salsa.debian.org/BengalOS-team/bengalos-recipes) on 5 December 2026 at 22:25 Europe/Oslo. The merge commit is [`c37f8efd`](https://salsa.debian.org/BengalOS-team/bengalos-recipes/-/commit/c37f8efd2a5ad2ce6e3d349ef16faffed8cb9144). The MR head is [`8682ba66`](https://salsa.debian.org/BengalOS-team/bengalos-recipes/-/commit/8682ba66aacd213589165ba28ae84ba9fda04dc3). [`device-sc7280`](https://salsa.debian.org/BengalOS-team/bengalos-recipes/-/tree/main/mkosi.conf.d/mkosi.profiles/device-sc7280) is on that `main`. It installs `bengalos-kernel-sc7280` and lists the Fairphone 5 and SHIFT Otter devicetrees (`qcm6490-fairphone-fp5.dtb`, `qcm6490-shift-otter.dtb`).
+
+[`bengalos-firmware` !9](https://salsa.debian.org/BengalOS-team/pkgs/bengalos-firmware/-/merge_requests/9) merged to [`main`](https://salsa.debian.org/BengalOS-team/pkgs/bengalos-firmware) the same evening at 21:51 Europe/Oslo. The merge commit is [`845e3f39`](https://salsa.debian.org/BengalOS-team/pkgs/bengalos-firmware/-/commit/845e3f3961d084ab7eef870dc90f9ea752c70e58). That puts the FP5 GPU firmware [`a660_zap.mbn`](https://salsa.debian.org/BengalOS-team/pkgs/bengalos-firmware/-/blob/main/sc7280/firmware/qcom/qcm6490/fairphone5/a660_zap.mbn) on `main`. [`4d6cdb45`](https://salsa.debian.org/BengalOS-team/pkgs/bengalos-firmware/-/commit/4d6cdb452c790d3cdcebf82a4a4df3cdce2d1af8) is the MR head that adds the file (4 December 2026).
+
+How to send the small FP5 pieces is [`docs/upstream.md`](docs/upstream.md).
 
 `upstreamable: yes` at `2532e71`:
 
@@ -87,7 +91,7 @@ Slot changes, when done at all, use fastboot with an explicit partition name, an
 | Path | Contents |
 |---|---|
 | [`audio/`](audio/) | PipeWire bluez5 patches for car HFP (1.6.11 and 1.6.12), the overlay build record, and `fp5-hfp-spa-guard`. |
-| [`docs/`](docs/) | [`docs/install.md`](docs/install.md) (internal UFS install), the October flash runbook and bring-up notes, fingerprint prep, and [`docs/CARRIED-FIXES.md`](docs/CARRIED-FIXES.md). |
+| [`docs/`](docs/) | [`docs/install.md`](docs/install.md) (internal UFS install), [`docs/upstream.md`](docs/upstream.md) (sending small FP5 pieces upstream), the October flash runbook and bring-up notes, fingerprint prep, and [`docs/CARRIED-FIXES.md`](docs/CARRIED-FIXES.md). |
 | [`feed/`](feed/) | `fp5-feed` publishing: `sc7280/` stages current images, `auto/` is the old sdm845 job, `carried-fixes/` is the manifest and checker, `sysext/carry/` holds the pinned ModemManager and frunk payload. |
 | [`fingerprint/`](fingerprint/) | BengalOS port of [fp5-qtee](https://github.com/isyourbrainfoss/fp5-qtee): patches, systemd units, polkit, sysext build, Debian skeleton. |
 | [`firmware/`](firmware/) | droid-juicer config for the FP5. Config only, no firmware blobs. |
