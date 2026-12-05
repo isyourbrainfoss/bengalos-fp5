@@ -22,6 +22,13 @@ disabled, when mobile data is off, during a call or after a resume from suspend
 (60 s grace). The poll is a plain `mmcli -K` every 15 s while awake. Nothing
 wakes the phone.
 
+It also journals (identifier `fp5-modem-ps-watchdog`) every access-technology
+change (`gsm`/`umts`/`lte`/`5gnr`) and every registration-state change, plus
+the current RAT once at startup. Each line is `rat: tech=… reg=… ps=… signal=…%
+wwan=… state=…`. Words come from the same poll; no extra mmcli calls, and no
+change to when a cycle runs. The unit `Documentation=` line is the repo URL
+only (systemd treats a parenthetical note as a broken URL).
+
 ## Install (one root step)
 
 ```sh
@@ -29,6 +36,11 @@ wakes the phone.
 sh /home/fp5/fp5-mdr-staging/install.sh            # dry run, no root
 run0 sh /home/fp5/fp5-mdr-staging/install.sh --apply
 ```
+
+To update only the watchdog later (RAT log, 5 Dec 2026): `run0 sh update-watchdog.sh --apply`.
+That backs up the live binary and unit to
+`/var/lib/fp5-backup/20261205-modem-rat-log/<ts>/` with `rollback.sh`, then
+restarts only this service.
 
 Backs up what it replaces to `/var/lib/fp5-backup/20261128-mobile-data-recovery/<ts>/`
 with `rollback.sh`. Starts only the new service. No restart of ModemManager,

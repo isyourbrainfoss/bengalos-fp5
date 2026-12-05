@@ -1,6 +1,6 @@
 [Unit]
 Description=FP5 modem watchdog: registered but no packet service for 90 s -> modem power cycle (rate limited)
-Documentation=https://github.com/isyourbrainfoss/bengalos-fp5 (ims/mobile-data-recovery, docs/AVVIK.md)
+Documentation=https://github.com/isyourbrainfoss/bengalos-fp5
 After=ModemManager.service NetworkManager.service
 ConditionPathExists=/var/lib/fp5-oot/modem-watchdog/fp5-modem-ps-watchdog
 

@@ -13,6 +13,9 @@ _l.exec_module(W)
 MMCLI_K = """modem.generic.state                             : connected
 modem.generic.power-state                       : on
 modem.generic.signal-quality.value              : 49
+modem.generic.access-technologies.length        : 2
+modem.generic.access-technologies.value[1]      : lte
+modem.generic.access-technologies.value[2]      : 5gnr
 modem.3gpp.registration-state                   : home
 modem.3gpp.packet-service-state                 : attached
 modem.generic.bearers.length                    : 2
@@ -188,7 +191,8 @@ class Parse(unittest.TestCase):
     def test_snapshot(self):
         W.run = lambda a, t=20: (0, MMCLI_K)
         s = W.modem_snapshot()
-        self.assertEqual((s["state"], s["reg"], s["ps"], s["signal"]), ("connected", "home", "attached", 49))
+        self.assertEqual((s["state"], s["reg"], s["ps"], s["signal"], s["tech"]),
+                         ("connected", "home", "attached", 49, ("lte", "5gnr")))
         self.assertEqual(len(s["bearers"]), 2)
 
     def test_no_modem(self):
@@ -199,6 +203,57 @@ class Parse(unittest.TestCase):
         line = "<wrn> [modem0] packet service attach in 3GPP network failed: Couldn't set packet service state: QMI protocol error (3): 'Internal'"
         self.assertTrue(W.INTERNAL_RE.search(line))
         self.assertFalse(W.INTERNAL_RE.search("packet service attach in 3GPP network failed: Operation was cancelled"))
+
+    def test_access_techs_order_and_aliases(self):
+        d = {
+            "modem.generic.access-technologies.value[1]": "5gnr",
+            "modem.generic.access-technologies.value[2]": "lte",
+            "modem.generic.access-technologies.value[3]": "NR",
+        }
+        self.assertEqual(W.access_techs(d), ("lte", "5gnr"))
+        self.assertEqual(W.access_techs({"modem.generic.access-technologies.value[1]": "edge, 4g"}),
+                         ("gsm", "lte"))
+        self.assertEqual(W.access_techs({}), ())
+
+
+class RatLog(unittest.TestCase):
+    def setUp(self):
+        self.w = W.Watch()
+        self.out = []
+        W.log = self.out.append
+
+    def test_startup_and_change_only(self):
+        s = snap()
+        s["tech"] = ("lte", "5gnr")
+        self.assertTrue(W.log_rat_if_changed(self.w, s, True))
+        self.assertTrue(self.out[-1].startswith("rat: tech=lte,5gnr reg=home ps=detached"))
+        self.assertIn("signal=60%", self.out[-1])
+        self.assertIn("wwan=on", self.out[-1])
+        n = len(self.out)
+        # signal / ps / wwan changes must not log
+        s2 = dict(s, signal=20, ps="attached")
+        self.assertFalse(W.log_rat_if_changed(self.w, s2, False))
+        self.assertEqual(len(self.out), n)
+        # registration change logs
+        s3 = dict(s, reg="searching", state="enabled")
+        self.assertTrue(W.log_rat_if_changed(self.w, s3, True))
+        self.assertIn("reg=searching", self.out[-1])
+        # RAT change logs
+        s4 = dict(s, tech=("gsm",), reg="home")
+        self.assertTrue(W.log_rat_if_changed(self.w, s4, True))
+        self.assertIn("tech=gsm ", self.out[-1])
+        # same key again is silent
+        n = len(self.out)
+        self.assertFalse(W.log_rat_if_changed(self.w, dict(s4, signal=10), True))
+        self.assertEqual(len(self.out), n)
+
+    def test_no_modem_and_force(self):
+        self.assertTrue(W.log_rat_if_changed(self.w, None, None))
+        self.assertEqual(self.out[-1], "rat: no modem")
+        self.assertFalse(W.log_rat_if_changed(self.w, None, None))
+        self.assertTrue(W.log_rat_if_changed(self.w, None, None, force=True))
+        self.assertEqual(self.out.count("rat: no modem"), 2)
+
 
 
 if __name__ == "__main__":

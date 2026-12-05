@@ -44,12 +44,17 @@ HAD_DISP=0; HAD_WD=0; HAD_UNIT=0
 (cd "$B/$TS" && sha256sum * > SHA256SUMS.before 2>/dev/null || true)
 cat > "$B/$TS/rollback.sh" <<RB
 #!/bin/sh
-# Roll back the 28 Nov 2026 mobile-data recovery install ($TS). Run as root. No restarts of MM/NM/fp5-ims.
+# Roll back the mobile-data recovery install ($TS). Run as root. No restarts of MM/NM/fp5-ims.
 set -eu
-systemctl disable --now fp5-modem-ps-watchdog.service 2>/dev/null || true
-if [ $HAD_UNIT = 1 ]; then install -m 0644 "$B/$TS/fp5-modem-ps-watchdog.service.before" "$UNIT"; else rm -f "$UNIT"; fi
+if [ $HAD_UNIT = 1 ]; then
+  install -m 0644 "$B/$TS/fp5-modem-ps-watchdog.service.before" "$UNIT"
+else
+  systemctl disable --now fp5-modem-ps-watchdog.service 2>/dev/null || true
+  rm -f "$UNIT"
+fi
 if [ $HAD_WD = 1 ]; then install -m 0755 "$B/$TS/fp5-modem-ps-watchdog.before" "$WD"; else rm -f "$WD"; rmdir "$WDDIR" 2>/dev/null || true; fi
 systemctl daemon-reload
+if [ $HAD_UNIT = 1 ]; then systemctl restart fp5-modem-ps-watchdog.service; fi
 if [ $HAD_DISP = 1 ]; then install -o root -g root -m 0755 "$B/$TS/50-fp5-wifi-preferred.before" "$DISP"; else rm -f "$DISP"; fi
 echo rolled back
 RB

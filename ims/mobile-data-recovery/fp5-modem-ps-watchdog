@@ -36,6 +36,12 @@ the WWAN radio off the modem cannot take calls anyway. Once per WWAN-off episode
 Logs (journal, identifier fp5-modem-ps-watchdog) carry state words only. No
 identifiers, operator codes, cell IDs, numbers or addresses are read or printed.
 No PIN is ever touched. Stdlib only, no D-Bus bindings.
+
+It also logs, without acting, every access-technology change (gsm/umts/lte/5gnr)
+and every 3GPP registration-state change, plus the current RAT once at startup.
+Each line has tech, registration, packet-service, signal % and WWAN state. The
+words come from the same `mmcli -K` poll already used for the decision loop;
+no extra mmcli calls and no change to when a cycle runs.
 Test: python3 -m unittest discover -s tests
 """
 import json
@@ -98,6 +104,72 @@ def parse_k(text):
     return d
 
 
+# Canonical order for the four 3GPP RATs we care about. Aliases are folded so a
+# firmware wording change does not look like a RAT change in the log.
+TECH_ORDER = ("gsm", "umts", "lte", "5gnr")
+TECH_ALIAS = {
+    "gprs": "gsm", "edge": "gsm", "2g": "gsm",
+    "wcdma": "umts", "hsdpa": "umts", "hsupa": "umts", "hspa": "umts",
+    "hspa+": "umts", "3g": "umts",
+    "4g": "lte",
+    "nr": "5gnr", "nr5g": "5gnr", "5g": "5gnr", "5g-nr": "5gnr",
+}
+_RAT_UNSET = object()
+
+
+def access_techs(d):
+    """Normalized access-technology words from an mmcli -K dict, stable order."""
+    raw = []
+    for k, v in d.items():
+        if not k.startswith("modem.generic.access-technologies.value["):
+            continue
+        for part in v.replace(",", " ").split():
+            word = TECH_ALIAS.get(part.lower(), part.lower())
+            if word and word not in ("--", "unknown", "none"):
+                raw.append(word)
+    seen = []
+    for t in TECH_ORDER:
+        if t in raw and t not in seen:
+            seen.append(t)
+    for t in raw:
+        if t not in seen:
+            seen.append(t)
+    return tuple(seen)
+
+
+def rat_key(snap):
+    """Change key: access technologies and registration state only."""
+    if snap is None:
+        return None
+    return (tuple(snap.get("tech") or ()), snap.get("reg") or "unknown")
+
+
+def format_rat(snap, wwan=None):
+    """One journal line. State words only, no identifiers."""
+    if snap is None:
+        return "rat: no modem"
+    sig = "%d%%" % snap["signal"] if snap.get("signal") is not None else "?"
+    if wwan is True:
+        wwan_s = "on"
+    elif wwan is False:
+        wwan_s = "off"
+    else:
+        wwan_s = "?"
+    tech = ",".join(snap.get("tech") or ()) or "none"
+    return "rat: tech=%s reg=%s ps=%s signal=%s wwan=%s state=%s" % (
+        tech, snap.get("reg", "?"), snap.get("ps", "?"), sig, wwan_s, snap.get("state", "?"))
+
+
+def log_rat_if_changed(w, snap, wwan=None, force=False):
+    """Log current RAT/registration when it changed (or when force/first call)."""
+    key = rat_key(snap)
+    if not force and key == w.last_rat:
+        return False
+    log(format_rat(snap, wwan))
+    w.last_rat = key
+    return True
+
+
 def modem_snapshot():
     """Dict of state words from `mmcli -K`, or None when there is no modem."""
     rc, out = run([CFG["MMCLI"], "-m", "any", "-K"])
@@ -115,6 +187,7 @@ def modem_snapshot():
         "reg": d.get("modem.3gpp.registration-state", "unknown"),
         "ps": d.get("modem.3gpp.packet-service-state", "unknown"),
         "signal": int(sig) if sig.isdigit() else None,
+        "tech": access_techs(d),
         "bearers": bearers,
     }
 
@@ -229,6 +302,7 @@ class Watch:
         self.ims_released = False
         self.last_skip = None
         self.resume_until = 0.0
+        self.last_rat = _RAT_UNSET
 
     def resumed(self, mono, grace):
         self.detached_since = None
@@ -398,6 +472,10 @@ def main():
     log("started: detach %ds, errors %d/%ds, min signal %d%%, min gap %ds, max %d/h, dry-run=%s"
         % (CFG["DETACH_S"], CFG["ERR_COUNT"], CFG["ERR_WINDOW_S"], CFG["MIN_SIGNAL"], CFG["MIN_GAP_S"],
            CFG["MAX_PER_HOUR"], CFG["DRY_RUN"]))
+    try:
+        log_rat_if_changed(w, modem_snapshot(), wwan_enabled(), force=True)
+    except Exception as e:  # never die on a bad snapshot
+        log("rat: startup snapshot failed: %s" % type(e).__name__)
     off = boot_offset()
     while True:
         time.sleep(CFG["POLL_S"])
@@ -410,6 +488,7 @@ def main():
             off = now_off
             snap = modem_snapshot()
             wwan = wwan_enabled()
+            log_rat_if_changed(w, snap, wwan)
             if w.wwan_check(snap, wwan, mono, CFG["IMS_RELEASE_S"]):
                 w.ims_released = True
                 if snap is not None and snap["state"] != "disabled":
