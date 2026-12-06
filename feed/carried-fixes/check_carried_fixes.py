@@ -245,7 +245,12 @@ def load_manifest(path):
     return data
 
 
-RAW_RE = re.compile(r"^(?P<name>.+)_(?P<ver>\d+\.\d+\.\d+\.\d+)\.raw(?:\.xz)?$")
+# Release names are four dotted numbers. A desk image may add -test
+# (0.26.1206.1-test). The suffix is part of the version so --version
+# matches the file. ver_key sorts a -test build before that final.
+RAW_RE = re.compile(
+    r"^(?P<name>.+)_(?P<ver>\d+\.\d+\.\d+\.\d+(?:-test)?)\.raw(?:\.xz)?$"
+)
 
 
 def index_raws(directory):
@@ -267,7 +272,9 @@ def index_raws(directory):
 
 
 def ver_key(v):
-    return tuple(int(x) for x in v.split("."))
+    base, sep, _suf = v.partition("-")
+    nums = tuple(int(x) for x in base.split("."))
+    return nums + ((0 if sep else 1),)
 
 
 def pick_raw(by_name, name, version):

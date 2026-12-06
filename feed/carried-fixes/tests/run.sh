@@ -112,6 +112,22 @@ say "qmapmux accepts either the patch or the spare string"
 # --- --sysext-dir does not require on-device items; fp5+ skips volte ---
 mkdir -p "$TMP/empty"
 printf 'not an erofs image\n' > "$TMP/empty/fp5-modemmanager_0.26.1124.3.raw"
+printf 'not an erofs image\n' > "$TMP/empty/fp5-qtee_0.26.1206.1-test.raw"
+python3 - "$ROOT" "$TMP/empty" << 'PY' || fail "version suffix was not indexed"
+import importlib.util, sys
+from pathlib import Path
+root, directory = Path(sys.argv[1]), Path(sys.argv[2])
+spec = importlib.util.spec_from_file_location("cf", root / "feed/carried-fixes/check_carried_fixes.py")
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+by = m.index_raws(directory)
+if "0.26.1124.3" not in by.get("fp5-modemmanager", {}):
+    raise SystemExit("release name not indexed")
+if "0.26.1206.1-test" not in by.get("fp5-qtee", {}):
+    raise SystemExit("-test name not indexed: %r" % (by,))
+if m.ver_key("0.26.1206.1-test") >= m.ver_key("0.26.1206.1"):
+    raise SystemExit("-test sorted as a final")
+PY
 set +e
 out=$("$CHECK" --sysext-dir "$TMP/empty" --version 0.26.1124.3 --kernel-uname '7.2.8-sc7280-fp5+')
 rc=$?
