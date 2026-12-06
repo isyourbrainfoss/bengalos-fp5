@@ -1,0 +1,336 @@
+From cfd1504ef43644643ee107ca15f28fc3cd882713 Mon Sep 17 00:00:00 2001
+From: isyourbrainfoss <isyourbrainfoss@proton.me>
+Date: Sun, 6 Dec 2026 11:55:55 +0100
+Subject: [PATCH] bearer-qmi: don't enable WDS event report indications
+
+The QMI bearer enables twelve Set Event Report TLVs on each WDS client at
+connect time (data bearer technology, channel rate, dormancy status, data
+call status, uplink flow control, ...), but the only consumer,
+event_report_indication_cb(), just logs "got QMI WDS event report". The
+bearer state is tracked from Packet Service Status indications, which are
+a separate indication and stay enabled.
+
+The registration is not free. On a Qualcomm modem (QRTR) with a bearer that
+stays connected across system suspend, WDS Event Report indications reach
+the client a few seconds after suspend starts (traced on a Fairphone 5
+with an IMS bearer: first modem packet after PSCI SYSTEM_SUSPEND is a WDS
+Event Report to the bearer's client, 4.7 to 6.8 s in, three times out of
+three; none with the bearer gone). Each one is a GLINK interrupt that wakes
+the AP from deep suspend, so the system never stays asleep.
+
+Drop the registration, the indication handler and the matching cleanup.
+Connect also no longer fails when the modem refuses Set Event Report.
+---
+ src/mm-bearer-qmi.c | 194 +-------------------------------------------
+ 1 file changed, 4 insertions(+), 190 deletions(-)
+
+diff --git a/src/mm-bearer-qmi.c b/src/mm-bearer-qmi.c
+index 64d983e..c4cb7b7 100644
+--- a/src/mm-bearer-qmi.c
++++ b/src/mm-bearer-qmi.c
+@@ -54,12 +54,10 @@ struct _MMBearerQmiPrivate {
+ 
+     QmiClientWds *client_ipv4;
+     guint packet_service_status_ipv4_indication_id;
+-    guint event_report_ipv4_indication_id;
+     guint extended_ipv4_config_change_id;
+ 
+     QmiClientWds *client_ipv6;
+     guint packet_service_status_ipv6_indication_id;
+-    guint event_report_ipv6_indication_id;
+     guint extended_ipv6_config_change_id;
+ 
+     MMPort *data;
+@@ -453,16 +451,6 @@ static void common_setup_cleanup_packet_service_status_unsolicited_events (MMBea
+                                                                            gboolean enable,
+                                                                            guint *indication_id);
+ 
+-static void setup_event_report_unsolicited_events (MMBearerQmi *self,
+-                                                   QmiClientWds *client,
+-                                                   GCancellable *cancellable,
+-                                                   GAsyncReadyCallback callback,
+-                                                   gpointer user_data);
+-
+-static void cleanup_event_report_unsolicited_events (MMBearerQmi *self,
+-                                                     QmiClientWds *client,
+-                                                     guint *indication_id);
+-
+ typedef enum {
+     CONNECT_STEP_FIRST,
+     CONNECT_STEP_LOAD_PROFILE_SETTINGS,
+@@ -520,7 +508,6 @@ typedef struct {
+     gboolean          running_ipv4;
+     QmiClientWds     *client_ipv4;
+     guint             packet_service_status_ipv4_indication_id;
+-    guint             event_report_ipv4_indication_id;
+     guint32           packet_data_handle_ipv4;
+     MMBearerIpConfig *ipv4_config;
+     GError           *error_ipv4;
+@@ -529,7 +516,6 @@ typedef struct {
+     gboolean          running_ipv6;
+     QmiClientWds     *client_ipv6;
+     guint             packet_service_status_ipv6_indication_id;
+-    guint             event_report_ipv6_indication_id;
+     guint32           packet_data_handle_ipv6;
+     MMBearerIpConfig *ipv6_config;
+     GError           *error_ipv6;
+@@ -716,11 +702,6 @@ connect_context_free (ConnectContext *ctx)
+                                                                            FALSE,
+                                                                            &ctx->packet_service_status_ipv4_indication_id);
+         }
+-        if (ctx->event_report_ipv4_indication_id) {
+-            cleanup_event_report_unsolicited_events (ctx->self,
+-                                                     ctx->client_ipv4,
+-                                                     &ctx->event_report_ipv4_indication_id);
+-        }
+         if (ctx->extended_ipv4_config_change_id) {
+             g_signal_handler_disconnect (ctx->client_ipv4, ctx->extended_ipv4_config_change_id);
+             ctx->extended_ipv4_config_change_id = 0;
+@@ -742,11 +723,6 @@ connect_context_free (ConnectContext *ctx)
+                                                                            FALSE,
+                                                                            &ctx->packet_service_status_ipv6_indication_id);
+         }
+-        if (ctx->event_report_ipv6_indication_id) {
+-            cleanup_event_report_unsolicited_events (ctx->self,
+-                                                     ctx->client_ipv6,
+-                                                     &ctx->event_report_ipv6_indication_id);
+-        }
+         if (ctx->extended_ipv6_config_change_id) {
+             g_signal_handler_disconnect (ctx->client_ipv6, ctx->extended_ipv6_config_change_id);
+             ctx->extended_ipv6_config_change_id = 0;
+@@ -1431,140 +1407,6 @@ common_setup_cleanup_packet_service_status_unsolicited_events (MMBearerQmi *self
+     }
+ }
+ 
+-static void
+-event_report_indication_cb (QmiClientWds *client,
+-                            QmiIndicationWdsEventReportOutput *output,
+-                            MMBearerQmi *self)
+-{
+-    mm_obj_dbg (self, "got QMI WDS event report");
+-}
+-
+-static guint
+-connect_enable_indications_ready (QmiClientWds *client,
+-                                  GAsyncResult *res,
+-                                  MMBearerQmi *self,
+-                                  GError **error)
+-{
+-    QmiMessageWdsSetEventReportOutput *output;
+-
+-    /* Don't care about the result */
+-    output = qmi_client_wds_set_event_report_finish (client, res, error);
+-    if (!output || !qmi_message_wds_set_event_report_output_get_result (output, error)) {
+-        if (output)
+-            qmi_message_wds_set_event_report_output_unref (output);
+-        return 0;
+-    }
+-    qmi_message_wds_set_event_report_output_unref (output);
+-
+-    return g_signal_connect (client,
+-                             "event-report",
+-                             G_CALLBACK (event_report_indication_cb),
+-                             self);
+-}
+-
+-static void
+-connect_enable_indications_ipv4_ready (QmiClientWds *client,
+-                                       GAsyncResult *res,
+-                                       GTask *task)
+-{
+-    ConnectContext *ctx;
+-
+-    ctx = g_task_get_task_data (task);
+-    g_assert (ctx->event_report_ipv4_indication_id == 0);
+-
+-    ctx->event_report_ipv4_indication_id =
+-        connect_enable_indications_ready (client, res, ctx->self, &ctx->error_ipv4);
+-
+-    if (!ctx->event_report_ipv4_indication_id)
+-        ctx->step = CONNECT_STEP_LAST;
+-    else
+-        ctx->step++;
+-
+-    connect_context_step (task);
+-}
+-
+-static void
+-connect_enable_indications_ipv6_ready (QmiClientWds *client,
+-                                       GAsyncResult *res,
+-                                       GTask *task)
+-{
+-    ConnectContext *ctx;
+-
+-    ctx = g_task_get_task_data (task);
+-    g_assert (ctx->event_report_ipv6_indication_id == 0);
+-
+-    ctx->event_report_ipv6_indication_id =
+-        connect_enable_indications_ready (client, res, ctx->self, &ctx->error_ipv6);
+-
+-    if (!ctx->event_report_ipv6_indication_id)
+-        ctx->step = CONNECT_STEP_LAST;
+-    else
+-        ctx->step++;
+-
+-    connect_context_step (task);
+-}
+-
+-static QmiMessageWdsSetEventReportInput *
+-event_report_input_new (gboolean enable)
+-{
+-    QmiMessageWdsSetEventReportInput *input;
+-
+-    input = qmi_message_wds_set_event_report_input_new ();
+-    qmi_message_wds_set_event_report_input_set_extended_data_bearer_technology (input, enable, NULL);
+-    qmi_message_wds_set_event_report_input_set_limited_data_system_status (input, enable, NULL);
+-    qmi_message_wds_set_event_report_input_set_uplink_flow_control (input, enable, NULL);
+-    qmi_message_wds_set_event_report_input_set_data_systems (input, enable, NULL);
+-    qmi_message_wds_set_event_report_input_set_evdo_pm_change (input, enable, NULL);
+-    qmi_message_wds_set_event_report_input_set_preferred_data_system (input, enable, NULL);
+-    qmi_message_wds_set_event_report_input_set_data_call_status (input, enable, NULL);
+-    qmi_message_wds_set_event_report_input_set_current_data_bearer_technology (input, enable, NULL);
+-    qmi_message_wds_set_event_report_input_set_mip_status (input, enable, NULL);
+-    qmi_message_wds_set_event_report_input_set_dormancy_status (input, enable, NULL);
+-    qmi_message_wds_set_event_report_input_set_data_bearer_technology (input, enable, NULL);
+-    qmi_message_wds_set_event_report_input_set_channel_rate (input, enable, NULL);
+-
+-    return input;
+-}
+-
+-static void
+-setup_event_report_unsolicited_events (MMBearerQmi *self,
+-                                       QmiClientWds *client,
+-                                       GCancellable *cancellable,
+-                                       GAsyncReadyCallback callback,
+-                                       gpointer user_data)
+-{
+-    QmiMessageWdsSetEventReportInput *input = event_report_input_new (TRUE);
+-
+-    qmi_client_wds_set_event_report (client,
+-                                     input,
+-                                     5,
+-                                     cancellable,
+-                                     callback,
+-                                     user_data);
+-    qmi_message_wds_set_event_report_input_unref (input);
+-}
+-
+-static void
+-cleanup_event_report_unsolicited_events (MMBearerQmi *self,
+-                                         QmiClientWds *client,
+-                                         guint *indication_id)
+-{
+-    QmiMessageWdsSetEventReportInput *input;
+-
+-    g_assert (*indication_id != 0);
+-    g_signal_handler_disconnect (client, *indication_id);
+-    *indication_id = 0;
+-
+-    input = event_report_input_new (FALSE);
+-    qmi_client_wds_set_event_report (client,
+-                                     input,
+-                                     5,
+-                                     NULL,
+-                                     NULL,
+-                                     NULL);
+-    qmi_message_wds_set_event_report_input_unref (input);
+-}
+-
+ static void
+ set_ip_family_ready (QmiClientWds *client,
+                      GAsyncResult *res,
+@@ -2133,12 +1975,8 @@ connect_context_step (GTask *task)
+                                                                        ctx->client_ipv4,
+                                                                        TRUE,
+                                                                        &ctx->packet_service_status_ipv4_indication_id);
+-        setup_event_report_unsolicited_events (ctx->self,
+-                                               ctx->client_ipv4,
+-                                               g_task_get_cancellable (task),
+-                                               (GAsyncReadyCallback) connect_enable_indications_ipv4_ready,
+-                                               task);
+-        return;
++        ctx->step++;
++        /* fall through */
+ 
+     case CONNECT_STEP_START_NETWORK_IPV4: {
+         QmiMessageWdsStartNetworkInput *input;
+@@ -2275,12 +2113,8 @@ connect_context_step (GTask *task)
+                                                                        ctx->client_ipv6,
+                                                                        TRUE,
+                                                                        &ctx->packet_service_status_ipv6_indication_id);
+-        setup_event_report_unsolicited_events (ctx->self,
+-                                               ctx->client_ipv6,
+-                                               g_task_get_cancellable (task),
+-                                               (GAsyncReadyCallback) connect_enable_indications_ipv6_ready,
+-                                               task);
+-        return;
++        ctx->step++;
++        /* fall through */
+ 
+     case CONNECT_STEP_START_NETWORK_IPV6: {
+         QmiMessageWdsStartNetworkInput *input;
+@@ -2365,8 +2199,6 @@ connect_context_step (GTask *task)
+             ctx->packet_data_handle_ipv4 = 0;
+             ctx->self->priv->packet_service_status_ipv4_indication_id = ctx->packet_service_status_ipv4_indication_id;
+             ctx->packet_service_status_ipv4_indication_id = 0;
+-            ctx->self->priv->event_report_ipv4_indication_id = ctx->event_report_ipv4_indication_id;
+-            ctx->event_report_ipv4_indication_id = 0;
+             ctx->self->priv->extended_ipv4_config_change_id = ctx->extended_ipv4_config_change_id;
+             ctx->extended_ipv4_config_change_id = 0;
+             ctx->self->priv->client_ipv4 = g_object_ref (ctx->client_ipv4);
+@@ -2379,8 +2211,6 @@ connect_context_step (GTask *task)
+             ctx->packet_data_handle_ipv6 = 0;
+             ctx->self->priv->packet_service_status_ipv6_indication_id = ctx->packet_service_status_ipv6_indication_id;
+             ctx->packet_service_status_ipv6_indication_id = 0;
+-            ctx->self->priv->event_report_ipv6_indication_id = ctx->event_report_ipv6_indication_id;
+-            ctx->event_report_ipv6_indication_id = 0;
+             ctx->self->priv->extended_ipv6_config_change_id = ctx->extended_ipv6_config_change_id;
+             ctx->extended_ipv6_config_change_id = 0;
+             ctx->self->priv->client_ipv6 = g_object_ref (ctx->client_ipv6);
+@@ -2674,10 +2504,6 @@ reset_bearer_connection (MMBearerQmi *self,
+                                                                                self->priv->client_ipv4,
+                                                                                FALSE,
+                                                                                &self->priv->packet_service_status_ipv4_indication_id);
+-            if (self->priv->event_report_ipv4_indication_id)
+-                cleanup_event_report_unsolicited_events (self,
+-                                                         self->priv->client_ipv4,
+-                                                         &self->priv->event_report_ipv4_indication_id);
+             if (self->priv->extended_ipv4_config_change_id) {
+                 g_signal_handler_disconnect (self->priv->client_ipv4, self->priv->extended_ipv4_config_change_id);
+                 self->priv->extended_ipv4_config_change_id = 0;
+@@ -2694,10 +2520,6 @@ reset_bearer_connection (MMBearerQmi *self,
+                                                                                self->priv->client_ipv6,
+                                                                                FALSE,
+                                                                                &self->priv->packet_service_status_ipv6_indication_id);
+-            if (self->priv->event_report_ipv6_indication_id)
+-                cleanup_event_report_unsolicited_events (self,
+-                                                         self->priv->client_ipv6,
+-                                                         &self->priv->event_report_ipv6_indication_id);
+             if (self->priv->extended_ipv6_config_change_id) {
+                 g_signal_handler_disconnect (self->priv->client_ipv6, self->priv->extended_ipv6_config_change_id);
+                 self->priv->extended_ipv6_config_change_id = 0;
+@@ -2806,10 +2628,6 @@ disconnect_context_step (GTask *task)
+                                                                            ctx->client_ipv4,
+                                                                            FALSE,
+                                                                            &self->priv->packet_service_status_ipv4_indication_id);
+-            if (self->priv->event_report_ipv4_indication_id)
+-                cleanup_event_report_unsolicited_events (self,
+-                                                         ctx->client_ipv4,
+-                                                         &self->priv->event_report_ipv4_indication_id);
+ 
+             if (self->priv->extended_ipv4_config_change_id) {
+                 g_signal_handler_disconnect (ctx->client_ipv4, self->priv->extended_ipv4_config_change_id);
+@@ -2841,10 +2659,6 @@ disconnect_context_step (GTask *task)
+                                                                            ctx->client_ipv6,
+                                                                            FALSE,
+                                                                            &self->priv->packet_service_status_ipv6_indication_id);
+-            if (self->priv->event_report_ipv6_indication_id)
+-                cleanup_event_report_unsolicited_events (self,
+-                                                         ctx->client_ipv6,
+-                                                         &self->priv->event_report_ipv6_indication_id);
+ 
+             if (self->priv->extended_ipv6_config_change_id) {
+                 g_signal_handler_disconnect (ctx->client_ipv6, self->priv->extended_ipv6_config_change_id);
+-- 
+2.56.1
+
