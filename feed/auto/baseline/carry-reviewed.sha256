@@ -3,3 +3,5 @@
 # Everything else still fails. Do not add a line without a review.
 fc7239de5ebe5b96b2f132de8ad40607cd175fc20b2283f096f6654d7efbf95f usr/sbin/ModemManager reviewed keep-IMS daemon (Debian 1.25.95-1 + 9317cbc4 + mm-fp5-keep-ims-bearer, build-id a22f7e12)
 1b4184f5778c267b2abf3bc816801728a050c837a20ab261382edb0bb14292b2 usr/share/doc/fp5-modemmanager/mm-fp5-keep-ims-bearer.patch reviewed keep-IMS bearer patch
+8d30e7514bc4d213e547170a9d8d954090343b13039f1eafacbf7320ab9a6878 usr/sbin/ModemManager reviewed daemon with no bearer WDS event report (Debian 1.25.95-1 + 9317cbc4 + keep-IMS + mm-fp5-no-bearer-event-report, build-id c28e89a0, DES-60 7 Dec 2026)
+c7bca6f6dc5c6acadade5909951f7742d4100e1e644d534fe418501e79d4c8da usr/share/doc/fp5-modemmanager/mm-fp5-no-bearer-event-report.patch reviewed no-bearer-event-report patch

@@ -163,18 +163,18 @@ image item below, including phoc, phosh, and gnome-calls. Use it before
 installing or publishing a 1124.3-style image.
 
 `feed` is what `fp5-feed-auto.sh` builds: `mm-keep-ims-bearer`, `mm-qmapmux-1110`,
-`fp5-frunk-qs`, `fp5-waydroid-fix`, `fp5-qtee`, `fp5-ims-app`, `fp5-device`, and
+`mm-no-bearer-event-report`, `fp5-frunk-qs`, `fp5-waydroid-fix`, `fp5-qtee`, `fp5-ims-app`, `fp5-device`, and
 `fp5-volte-modules` when the UKI uname is `7.2.8-sc7280-volte20261107+`. Phoc,
 phosh, and gnome-calls are printed as `SKIP` on that profile. Forgetting
 `--profile` on an install path stays on `daily`, so those three are still required.
 
 ## Counts
 
-82 items, 54 required.
+83 items, 55 required.
 
 | Scope | Items | Required |
 |---|---:|---:|
-| sysext | 10 | 9 |
+| sysext | 11 | 10 |
 | image | 6 | 4 |
 | version-conditional | 1 | 1 |
 | on-device | 65 | 40 |
@@ -284,6 +284,19 @@ These run on `--sysext-dir`, `--tree`, and `--online`. Daily-only rows are
 - **Required:** yes
 - **Phone 2026-11-26:** present
 - **Check:** Pass if any of these holds: `usr/share/doc/fp5-modemmanager/mm-9317cbc4.patch` contains `9317cbc4`; or `usr/sbin/ModemManager` contains `sparing IMS bearer`.
+
+### `mm-no-bearer-event-report`
+
+- **Name:** ModemManager does not subscribe bearer WDS event reports
+- **Why:** The QMI bearer's WDS Set Event Report subscription makes the modem send an indication to the always-connected IMS bearer client about every 23 s in suspend. Each one is a GLINK interrupt that wakes the AP, so the phone never sleeps deeply and the screen turns on (DES-60).
+- **Branch / commit:** `fix/mm-no-bearer-event-report` `01793ac`
+- **Where:** fp5-modemmanager sysext usr/share/doc/fp5-modemmanager/mm-fp5-no-bearer-event-report.patch and usr/sbin/ModemManager (live /usr/sbin/ModemManager)
+- **Upstreamable:** later. The only consumer of the indication just logs it, so upstream could drop the subscription; no upstream issue is filed yet. Rebase it onto a newer daemon; do not drop the sysext when MM#1110 lands.
+- **Scope:** sysext (profiles: feed, daily)
+- **Required:** yes
+- **Phone 2026-12-07:** missing
+- **Check:** Both must pass: `usr/share/doc/fp5-modemmanager/mm-fp5-no-bearer-event-report.patch` contains `don't enable WDS event report indications`; and `usr/sbin/ModemManager` contains `sparing IMS bearer` and does **not** contain `got QMI WDS event report` (`absent`).
+- **Note:** The second check catches a daemon built without the patch, e.g. the 21 Nov fc7239de binary, even if the patch file is shipped. The keep-IMS item still gates the spare string.
 
 ### `fp5-frunk-qs`
 
