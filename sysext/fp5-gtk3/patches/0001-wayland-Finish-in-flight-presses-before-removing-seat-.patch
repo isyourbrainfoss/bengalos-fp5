@@ -1,0 +1,340 @@
+From 7d51d4c9919b3bec851589b4bca2043064a55593 Mon Sep 17 00:00:00 2001
+From: isyourbrainfoss <isyourbrainfoss@proton.me>
+Date: Mon, 7 Dec 2026 12:12:16 +0100
+Subject: [PATCH] wayland: Finish in-flight presses before removing seat
+ capabilities
+
+seat_handle_capabilities() drops the pointer and touch devices when the
+compositor removes those wl_seat capabilities, without ending presses
+that are still down. GtkGesture stores that GdkDevice with no reference
+of its own, so a later gtk_grab_add() calls gtk_widget_device_is_shadowed()
+on freed memory.
+
+On pointer removal, if buttons are down, emit GDK_BUTTON_RELEASE for each
+pressed button (focus window, or the implicit-grab window if focus is
+already gone), end the implicit grab, and send a leave, before the slave
+pointer is unref'd. On touch removal, emit GDK_TOUCH_CANCEL for every
+seat->touches entry, and a GDK_BUTTON_RELEASE for the pointer-emulating
+touch, before touch_master and the touch slave are unref'd.
+
+A pointer-emulating touch is tracked twice: as its touch sequence, and as
+the NULL pointer sequence, because gtk_widget_real_touch_event() synthesizes
+a button press. Cancelling only the touch sequence leaves the gesture
+holding the device. GDK_TOUCH_CANCEL does not synthesize that button
+release, and it does not clear a NULL sequence.
+
+gdk_event_set_device() and gdk_event_set_source_device() reference the
+device. The event GTK dispatches for a touch is a copy made by
+proxy_button_event(), and that copy does not reference the touch master.
+Hold one extra reference on the touch master from an idle until the GDK
+queue is empty. The idle returns G_SOURCE_CONTINUE while an event is still
+queued, because the Wayland source emits one event per main-loop iteration
+and the idle runs after it. GtkGesture clears its device pointer while
+handling the release and the cancel, which is before the last unref.
+
+This is the same idea as a9f4db32 (end the implicit grab on pointer leave)
+applied to capability removal. Leave alone does not run on a capability
+change, and it does not reset a GtkGesture that stored the touch master.
+---
+ gdk/wayland/gdkdevice-wayland.c | 271 ++++++++++++++++++++++++++++++++
+ 1 file changed, 271 insertions(+)
+
+diff --git a/gdk/wayland/gdkdevice-wayland.c b/gdk/wayland/gdkdevice-wayland.c
+index 973005a..d39abb8 100644
+--- a/gdk/wayland/gdkdevice-wayland.c
++++ b/gdk/wayland/gdkdevice-wayland.c
+@@ -3235,6 +3235,272 @@ static const struct zwp_tablet_v2_listener tablet_listener = {
+   tablet_handle_removed,
+ };
+ 
++/* proxy_button_event() drops the event we queue and inserts a copy.
++ * For touch events that copy stores the master device in
++ * event->touch.device and does not call gdk_event_set_device(), so it
++ * holds no reference. gdk_event_set_device() and
++ * gdk_event_set_source_device() do (g_set_object() on GdkEventPrivate),
++ * and gdk_event_free() releases it. Keep the master alive until the
++ * default-priority event source has dispatched the queued copies.
++ * G_PRIORITY_DEFAULT_IDLE runs after GDK_PRIORITY_EVENTS.
++ */
++static gboolean
++release_device_after_events (gpointer data)
++{
++  GdkDevice *device = data;
++  GdkDisplay *display = gdk_device_get_display (device);
++
++  /* The Wayland source emits one queued GDK event per iteration and
++   * this idle runs after it. Hold the device until that queue is empty
++   * so a later copy, which may not reference the master, is dispatched
++   * while the device is still alive. GtkGesture clears its device
++   * pointer while handling the event, before the last unref.
++   */
++  if (display != NULL && _gdk_event_queue_find_first (display) != NULL)
++    return G_SOURCE_CONTINUE;
++
++  g_object_unref (device);
++  return G_SOURCE_REMOVE;
++}
++
++static void
++hold_device_until_events_dispatched (GdkDevice *device)
++{
++  if (device == NULL)
++    return;
++
++  g_object_ref (device);
++  g_idle_add_full (G_PRIORITY_DEFAULT_IDLE,
++                   release_device_after_events,
++                   device,
++                   NULL);
++}
++
++static GdkWindow *
++pointer_release_window (GdkWaylandSeat *seat)
++{
++  GdkDeviceGrabInfo *grab;
++
++  if (seat->pointer_info.focus)
++    return seat->pointer_info.focus;
++
++  if (!seat->master_pointer)
++    return NULL;
++
++  grab = _gdk_display_has_device_grab (seat->display,
++                                       seat->master_pointer,
++                                       _gdk_display_get_next_serial (seat->display));
++  if (grab)
++    return grab->window;
++
++  return NULL;
++}
++
++/* Button presses keep an implicit grab and a GtkGesture pointing at the
++ * master pointer with a NULL sequence. Dropping the seat capability
++ * frees the slave and, on touch, the touch master, without a release.
++ */
++static void
++gdk_wayland_seat_release_pointer_buttons (GdkWaylandSeat *seat)
++{
++  GdkWindow *window;
++  guint32 pressed;
++  gint button;
++
++  if (seat->pointer_info.button_modifiers == 0 || seat->master_pointer == NULL)
++    return;
++
++  window = pointer_release_window (seat);
++  pressed = seat->pointer_info.button_modifiers;
++
++  gdk_wayland_seat_flush_frame_event (seat);
++
++  if (window && GDK_IS_WINDOW (window) && !GDK_WINDOW_DESTROYED (window))
++    {
++      for (button = 1; button <= 23; button++)
++        {
++          guint mask;
++          GdkEvent *event;
++          gint x_root, y_root;
++
++          if ((8 + button - 1) >= 31)
++            break;
++
++          mask = 1u << (8 + button - 1);
++          if ((pressed & mask) == 0)
++            continue;
++
++          event = gdk_event_new (GDK_BUTTON_RELEASE);
++          event->button.window = g_object_ref (window);
++          gdk_event_set_device (event, seat->master_pointer);
++          gdk_event_set_source_device (event, seat->pointer);
++          gdk_event_set_seat (event, GDK_SEAT (seat));
++          event->button.time = seat->pointer_info.time;
++          event->button.state = device_get_modifiers (seat->master_pointer);
++          event->button.button = button;
++          gdk_event_set_screen (event, gdk_display_get_default_screen (seat->display));
++
++          gdk_window_get_root_coords (window,
++                                      seat->pointer_info.surface_x,
++                                      seat->pointer_info.surface_y,
++                                      &x_root, &y_root);
++          event->button.x = seat->pointer_info.surface_x;
++          event->button.y = seat->pointer_info.surface_y;
++          event->button.x_root = x_root;
++          event->button.y_root = y_root;
++
++          seat->pointer_info.button_modifiers &= ~mask;
++
++          GDK_NOTE (EVENTS,
++                    g_message ("synthesized button %d release on capability removal, seat %p",
++                               button, seat));
++
++          _gdk_wayland_display_deliver_event (seat->display, event);
++        }
++    }
++
++  seat->pointer_info.button_modifiers = 0;
++
++  _gdk_display_end_device_grab (seat->display,
++                                seat->master_pointer,
++                                _gdk_display_get_next_serial (seat->display),
++                                window,
++                                TRUE);
++}
++
++static void
++gdk_wayland_seat_synthesize_pointer_leave (GdkWaylandSeat *seat)
++{
++  GdkEvent *event;
++  GdkWindow *focus;
++
++  focus = seat->pointer_info.focus;
++  if (!focus || !seat->master_pointer)
++    return;
++
++  if (!GDK_IS_WINDOW (focus) || GDK_WINDOW_DESTROYED (focus))
++    {
++      g_clear_object (&seat->pointer_info.focus);
++      return;
++    }
++
++  gdk_wayland_seat_flush_frame_event (seat);
++
++  event = gdk_event_new (GDK_LEAVE_NOTIFY);
++  event->crossing.window = g_object_ref (focus);
++  gdk_event_set_device (event, seat->master_pointer);
++  gdk_event_set_source_device (event, seat->pointer);
++  gdk_event_set_seat (event, GDK_SEAT (seat));
++  event->crossing.subwindow = NULL;
++  event->crossing.time = (guint32) (g_get_monotonic_time () / 1000);
++  event->crossing.mode = GDK_CROSSING_NORMAL;
++  event->crossing.detail = GDK_NOTIFY_NONLINEAR;
++  event->crossing.focus = TRUE;
++  event->crossing.state = 0;
++  gdk_event_set_screen (event, gdk_display_get_default_screen (seat->display));
++
++  get_coordinates (seat->master_pointer,
++                   &event->crossing.x,
++                   &event->crossing.y,
++                   &event->crossing.x_root,
++                   &event->crossing.y_root);
++
++  GDK_NOTE (EVENTS,
++            g_message ("synthesized leave on capability removal, seat %p", seat));
++
++  _gdk_wayland_display_deliver_event (seat->display, event);
++
++  g_object_unref (seat->pointer_info.focus);
++  seat->pointer_info.focus = NULL;
++}
++
++/* The first touch is delivered to GtkGesture as a touch sequence and,
++ * via gtk_widget_real_touch_event(), as a button press with a NULL
++ * sequence. Both points hold priv->device. Cancelling only the touch
++ * sequence leaves the device pointer set.
++ */
++static void
++gdk_wayland_seat_release_emulated_button (GdkWaylandSeat      *seat,
++                                          GdkWaylandTouchData *touch)
++{
++  GdkEvent *event;
++  gint x_root, y_root;
++
++  if (!touch->initial_touch || !touch->window || !seat->touch_master)
++    return;
++
++  if (!GDK_IS_WINDOW (touch->window) || GDK_WINDOW_DESTROYED (touch->window))
++    return;
++
++  event = gdk_event_new (GDK_BUTTON_RELEASE);
++  event->button.window = g_object_ref (touch->window);
++  gdk_event_set_device (event, seat->touch_master);
++  gdk_event_set_source_device (event, seat->touch);
++  gdk_event_set_seat (event, GDK_SEAT (seat));
++  event->button.time = GDK_CURRENT_TIME;
++  event->button.state = device_get_modifiers (seat->touch_master) | GDK_BUTTON1_MASK;
++  event->button.button = GDK_BUTTON_PRIMARY;
++  gdk_event_set_screen (event, gdk_display_get_default_screen (seat->display));
++
++  gdk_window_get_root_coords (touch->window, touch->x, touch->y, &x_root, &y_root);
++  event->button.x = touch->x;
++  event->button.y = touch->y;
++  event->button.x_root = x_root;
++  event->button.y_root = y_root;
++
++  GDK_NOTE (EVENTS,
++            g_message ("synthesized emulated button release on touch capability removal, seat %p",
++                       seat));
++
++  _gdk_wayland_display_deliver_event (seat->display, event);
++
++  _gdk_display_end_device_grab (seat->display,
++                                seat->touch_master,
++                                _gdk_display_get_next_serial (seat->display),
++                                touch->window,
++                                TRUE);
++}
++
++static void
++gdk_wayland_seat_cancel_touches (GdkWaylandSeat *seat)
++{
++  GdkWaylandTouchData *touch;
++  GHashTableIter iter;
++  GdkEvent *event;
++  gboolean queued = FALSE;
++
++  if (!seat->touches)
++    return;
++
++  if (seat->touch_master &&
++      GDK_WAYLAND_DEVICE (seat->touch_master)->emulating_touch)
++    GDK_WAYLAND_DEVICE (seat->touch_master)->emulating_touch = NULL;
++
++  g_hash_table_iter_init (&iter, seat->touches);
++  while (g_hash_table_iter_next (&iter, NULL, (gpointer *) &touch))
++    {
++      if (touch->window)
++        gdk_wayland_seat_release_emulated_button (seat, touch);
++
++      if (touch->window && seat->touch_master)
++        {
++          event = _create_touch_event (seat, touch, GDK_TOUCH_CANCEL,
++                                       GDK_CURRENT_TIME);
++          _gdk_wayland_display_deliver_event (seat->display, event);
++          queued = TRUE;
++        }
++
++      g_hash_table_iter_remove (&iter);
++    }
++
++  g_clear_object (&seat->touch_info.focus);
++
++  if (queued)
++    hold_device_until_events_dispatched (seat->touch_master);
++
++  GDK_NOTE (EVENTS, g_message ("touch cancel on capability removal, seat %p", seat));
++}
++
+ static void
+ seat_handle_capabilities (void                    *data,
+                           struct wl_seat          *wl_seat,
+@@ -3300,6 +3566,9 @@ seat_handle_capabilities (void                    *data,
+     }
+   else if (!(caps & WL_SEAT_CAPABILITY_POINTER) && seat->wl_pointer)
+     {
++      gdk_wayland_seat_release_pointer_buttons (seat);
++      gdk_wayland_seat_synthesize_pointer_leave (seat);
++
+       wl_pointer_release (seat->wl_pointer);
+       seat->wl_pointer = NULL;
+       _gdk_device_set_associated_device (seat->pointer, NULL);
+@@ -3425,6 +3694,8 @@ seat_handle_capabilities (void                    *data,
+     }
+   else if (!(caps & WL_SEAT_CAPABILITY_TOUCH) && seat->wl_touch)
+     {
++      gdk_wayland_seat_cancel_touches (seat);
++
+       wl_touch_release (seat->wl_touch);
+       seat->wl_touch = NULL;
+       _gdk_device_set_associated_device (seat->touch_master, NULL);
+-- 
+2.56.1
+
