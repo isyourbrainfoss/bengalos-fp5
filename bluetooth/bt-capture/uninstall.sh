@@ -5,6 +5,7 @@ set -u
 systemctl disable --now fp5-btmon.service fp5-bt-trace.service fp5-bt-snapshot.service
 rm -f /etc/systemd/system/fp5-btmon.service /etc/systemd/system/fp5-bt-trace.service \
       /etc/systemd/system/fp5-bt-snapshot.service /etc/modprobe.d/fp5-bt-qca-dyndbg.conf
+rm -rf /etc/systemd/system/fp5-btmon.service.d
 rm -rf /etc/fp5/bt-capture
 # Keep /var/log/fp5-bt for evidence unless KEEP_LOGS=0
 [ "${KEEP_LOGS:-1}" = 0 ] && rm -rf /var/log/fp5-bt

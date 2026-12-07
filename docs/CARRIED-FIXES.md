@@ -1143,12 +1143,12 @@ are absent.
 - **Name:** WCN6750 BT-death diagnostic capture (btmon ring, ftrace, hci_qca dyndbg)
 - **Why:** Temporary diagnostic, not a fix. hci0 stops answering the first HCI command after resume (29 Nov, 3 Dec, 5 Dec twice, 7 Dec). A bounded btsnoop, a small ftrace buffer (UART IRQ, device PM callbacks, suspend/resume functions) and the `hci_qca` IBS counters are saved when a kernel `command ... tx timeout` appears; `hci_qca` IBS dynamic debug is on. It never restarts `bluetooth`, `obexd` or `pipewire`.
 - **Branch / commit:** `fix/bt-capture` (not merged)
-- **Where:** `/etc/fp5/bt-capture/`, `/etc/systemd/system/fp5-btmon.service`, `fp5-bt-trace.service`, `fp5-bt-snapshot.service`, `/etc/modprobe.d/fp5-bt-qca-dyndbg.conf`; data in `/var/log/fp5-bt` (0700 root)
+- **Where:** `/etc/fp5/bt-capture/`, `/etc/systemd/system/fp5-btmon.service`, `fp5-btmon.service.d/retention.conf`, `fp5-bt-trace.service`, `fp5-bt-snapshot.service`, `/etc/modprobe.d/fp5-bt-qca-dyndbg.conf`; data in `/var/log/fp5-bt` (0700 root)
 - **Upstreamable:** no. Remove when the resume death is fixed.
 - **Scope:** on-device
 - **Required:** no
-- **Phone 2026-12-07:** missing (installer staged, not yet run: phone was locked)
-- **Note:** Lives in `/etc` and `/var`. The btsnoop holds MACs and possibly PBAP payloads; delete after analysis. Remove: `run0 sh uninstall.sh` from `bluetooth/bt-capture`.
+- **Phone 2026-12-07:** present (installed 14:57; `FP5_BT_KEEP=45` drop-in applied 18:46 Europe/Oslo, ~2 h of A2DP)
+- **Note:** Lives in `/etc` and `/var`. The btsnoop holds MACs and possibly PBAP payloads; delete after analysis. Retention is the `fp5-btmon.service.d/retention.conf` drop-in (`FP5_BT_KEEP=45`, ~400 MB). Remove: `run0 sh uninstall.sh` from `bluetooth/bt-capture`.
 
 ### `fp5-pstore-ramoops`
 

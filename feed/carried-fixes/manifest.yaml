@@ -1394,15 +1394,15 @@ items:
     why: "Temporary diagnostic, not a fix. hci0 stops answering the first HCI command after resume (29 Nov, 3 Dec, 5 Dec x2, 7 Dec). Captures a bounded btsnoop, an irq/PM/function ftrace buffer for 99c000.serial and the hci_qca IBS debugfs counters when a command times out, plus hci_qca IBS dynamic debug, to tell the IBS wake path apart from a UART or controller wedge. Never restarts bluetooth, obexd or pipewire."
     branch: "fix/bt-capture"
     commit: ""
-    where: "/etc/fp5/bt-capture/{fp5-btmon-rotate,fp5-bt-trace,fp5-bt-snapshot,dyndbg.queries}, /etc/systemd/system/{fp5-btmon,fp5-bt-trace,fp5-bt-snapshot}.service, /etc/modprobe.d/fp5-bt-qca-dyndbg.conf, data in /var/log/fp5-bt (0700)"
+    where: "/etc/fp5/bt-capture/{fp5-btmon-rotate,fp5-bt-trace,fp5-bt-snapshot,dyndbg.queries}, /etc/systemd/system/{fp5-btmon,fp5-bt-trace,fp5-bt-snapshot}.service, /etc/systemd/system/fp5-btmon.service.d/retention.conf, /etc/modprobe.d/fp5-bt-qca-dyndbg.conf, data in /var/log/fp5-bt (0700)"
     upstreamable: no
     upstreamable_reason: "Local diagnostic. Remove once the resume death is understood and fixed."
     scope: on-device
     profiles:
       - daily
     required: false
-    status_on_phone_20261207: missing
-    note: "Lives in /etc and /var, so an A/B usr update keeps it. Do not systemd-sysext refresh. Remove with uninstall.sh in bluetooth/bt-capture (keeps /var/log/fp5-bt unless KEEP_LOGS=0). The btsnoop holds MACs and possibly PBAP payloads: delete after analysis."
+    status_on_phone_20261207: present
+    note: "Lives in /etc and /var, so an A/B usr update keeps it. Do not systemd-sysext refresh. Remove with uninstall.sh in bluetooth/bt-capture (keeps /var/log/fp5-bt unless KEEP_LOGS=0). The btsnoop holds MACs and possibly PBAP payloads: delete after analysis. Retention: drop-in sets FP5_BT_KEEP=45 (~2 h of A2DP, ~400 MB; script default remains 3). Applied on the lab phone 7 Dec 2026 18:46 Europe/Oslo."
     checks:
       - kind: exists
         path: /etc/fp5/bt-capture/fp5-bt-snapshot
@@ -1416,6 +1416,10 @@ items:
         path: /etc/systemd/system/fp5-btmon.service
         contains:
           - "ExecStart=/etc/fp5/bt-capture/fp5-btmon-rotate"
+      - kind: text
+        path: /etc/systemd/system/fp5-btmon.service.d/retention.conf
+        contains:
+          - "FP5_BT_KEEP=45"
       - kind: unit
         name: fp5-bt-snapshot.service
         state: enabled

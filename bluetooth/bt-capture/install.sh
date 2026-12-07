@@ -215,6 +215,13 @@ IOSchedulingClass=idle
 [Install]
 WantedBy=multi-user.target
 EOF_FP5
+install -d -m 0755 -o root -g root /etc/systemd/system/fp5-btmon.service.d
+put /etc/systemd/system/fp5-btmon.service.d/retention.conf 0644 <<'EOF_FP5'
+# Keep ~2 h of A2DP btsnoop (~45 x 8 MiB segments, ~400 MB).
+# Added 2026-12-07. fp5-btmon-rotate already honors FP5_BT_KEEP (default 3).
+[Service]
+Environment=FP5_BT_KEEP=45
+EOF_FP5
 put /etc/systemd/system/fp5-bt-trace.service 0644 <<'EOF_FP5'
 [Unit]
 Description=Small ftrace buffer and hci_qca dyndbg for the WCN6750 capture
@@ -266,6 +273,7 @@ verify() {
     grep 'hci_qca.c' /proc/dynamic_debug/control | grep '=p ' | sed -E 's/.*\]([a-z_0-9]+) .*/\1/' | sort -u | tr '\n' ' '; echo
     echo "trace lines so far: $(grep -vc '^#' $T/trace)"
     echo "tx_ibs_state=$(cat /sys/kernel/debug/bluetooth/hci0/ibs/tx_ibs_state 2>&1) rx=$(cat /sys/kernel/debug/bluetooth/hci0/ibs/rx_ibs_state 2>&1)"
+    echo "fp5-btmon env: $(systemctl show -p Environment --value fp5-btmon.service)"
     echo "bluetooth.service MainPID=$(systemctl show -p MainPID --value bluetooth.service) (unchanged check)"
 }
 sleep 5
