@@ -1,0 +1,86 @@
+From 91743941456915fb949698fcb8060f8b160b8bd5 Mon Sep 17 00:00:00 2001
+From: isyourbrainfoss <isyourbrainfoss@proton.me>
+Date: Mon, 7 Dec 2026 14:31:15 +0100
+Subject: [PATCH] power: re-arm idle mode on resume without unblanking
+
+handle_resume_actions() only called enable_monitors() and
+inhibit_suspend(). current_idle_mode stayed at sleep, blank, or dim
+across suspend, and idle_set_mode() then dropped later dim, blank, and
+sleep watches ("Not going to 'less idle' mode"). After an idle suspend
+the machine did not suspend again.
+
+On resume, reset the mode to normal and add the idle watches again. Do
+not call idle_set_mode(NORMAL) on that path: it turns the panel on. A
+modem or RTC wake has no input. The power key still turns the panel on,
+because the user-active watch installed on the way out of normal calls
+idle_set_mode(NORMAL). If that watch is not armed, keep the previous
+unblank.
+
+Opening the lid is user input and still turns the panel on. A machine
+with no lid does not see a LidClosed transition. systemd exports
+LidClosed either way, and Phosh GetIdletime is NotSupported, so neither
+of those is used to decide.
+---
+ plugins/power/gsd-power-manager.c | 39 +++++++++++++++++++++++++++++--
+ 1 file changed, 37 insertions(+), 2 deletions(-)
+
+diff --git a/plugins/power/gsd-power-manager.c b/plugins/power/gsd-power-manager.c
+index a905ccf..a9e7931 100644
+--- a/plugins/power/gsd-power-manager.c
++++ b/plugins/power/gsd-power-manager.c
+@@ -1633,6 +1633,12 @@ do_lid_open_action (GsdPowerManager *manager)
+                          /* TRANSLATORS: this is the sound description */
+                          CA_PROP_EVENT_DESCRIPTION, _("Lid has been opened"),
+                          NULL);
++
++        /* Opening the lid is user input. handle_resume_actions() does not
++         * turn the panel on while an idle watch is armed, because a modem
++         * or RTC wake is not a lid event. Hardware with no lid never gets
++         * here: systemd still exports LidClosed, but it does not change. */
++        enable_monitors (manager);
+ }
+ 
+ static void
+@@ -2950,8 +2956,37 @@ handle_suspend_actions (GsdPowerManager *manager)
+ static void
+ handle_resume_actions (GsdPowerManager *manager)
+ {
+-        /* ensure we turn the panel back on after resume */
+-        enable_monitors (manager);
++        /* A user-active watch is installed on the way out of NORMAL
++         * (dim, blank, sleep). The power key is input, so
++         * idle_became_active_cb() calls idle_set_mode(NORMAL) and that
++         * enables the monitors. enable_monitors() here cannot tell a
++         * modem or RTC wake from that key, so leave the panel off while
++         * the watch is still armed. A resume that never left NORMAL has
++         * no watch and keeps the old unblank.
++         *
++         * Do not use gnome_idle_monitor_get_idletime(): on Phosh,
++         * GetIdletime is NotSupported and the wrapper returns 0, which
++         * looks the same as "the user just acted". Do not key off
++         * LidClosed being exported: systemd always exports it.
++         */
++        if (manager->user_active_id < 1)
++                enable_monitors (manager);
++
++        if (manager->current_idle_mode != GSD_POWER_IDLE_MODE_NORMAL) {
++                g_debug ("Resumed from suspend: resetting idle mode %s -> normal",
++                         idle_mode_to_string (manager->current_idle_mode));
++                set_temporary_unidle_on_ac (manager, FALSE);
++                /* Not idle_set_mode(NORMAL): that enables the monitors. */
++                manager->current_idle_mode = GSD_POWER_IDLE_MODE_NORMAL;
++        }
++
++        /* Watches that already fired stay idle until they are removed
++         * and added again. Phosh recreates ext-idle notifications on
++         * this same resume; a compositor that does not needs the
++         * re-add. An inactive session is left alone: idle_configure()
++         * clears the sleep and dim watches in that case. */
++        if (manager->session_is_active)
++                idle_configure (manager);
+ 
+         /* set up the delay again */
+         inhibit_suspend (manager);
+-- 
+2.56.1
+
