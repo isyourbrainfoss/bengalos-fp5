@@ -178,6 +178,8 @@ EOF
 }
 mkdir -p "$D/usr/sbin"
 printf 'sparing IMS bearer %%s\n' > "$D/usr/sbin/ModemManager"
+mkdir -p "$D/usr/share/doc/fp5-modemmanager"
+printf "Subject: [PATCH] bearer-qmi: don't enable WDS event report indications\n" > "$D/usr/share/doc/fp5-modemmanager/mm-fp5-no-bearer-event-report.patch"
 rel fp5-frunk-qs
 mkdir -p "$D/usr/lib/aarch64-linux-gnu/phosh/plugins"
 : > "$D/usr/lib/aarch64-linux-gnu/phosh/plugins/libphosh-plugin-frunk-quick-setting.so"
@@ -206,7 +208,7 @@ out=$("$CHECK" --tree "$D" --version 0.26.1124.3 --kernel-uname '7.2.8-sc7280-fp
 echo "$out" | grep -q 'MISSING:' && fail "daily fixture failed: $out"
 echo "$out" | grep -q 'SKIP: fp5-volte-modules' || fail "daily fixture did not skip volte"
 echo "$out" | grep -q 'SKIP: fp5-geni-suspend-irq-image — uki not given' || fail "daily fixture did not skip geni image: $out"
-echo "$out" | grep -q 'SUMMARY: required=54 passed=10 missing=0 skipped=44' || fail "daily summary: $out"
+echo "$out" | grep -q 'SUMMARY: required=55 passed=11 missing=0 skipped=44' || fail "daily summary: $out"
 echo "$out" | grep -q 'WARN: fp5-gnome-calls-prefer-ims' || fail "expected warn for imsd origin name: $out"
 say "daily fixture passes with volte skipped"
 
@@ -253,6 +255,31 @@ ln -s "$ROOT/feed/sysext/carry/ModemManager" "$TMP/carry/usr/sbin/ModemManager"
 out=$("$CHECK" --tree "$TMP/carry" --only mm-keep-ims-bearer)
 echo "$out" | grep -q 'OK: mm-keep-ims-bearer' || fail "carry ModemManager failed the string test: $out"
 say "carry ModemManager contains the spare string"
+
+# mm-no-bearer-event-report: patch text AND a daemon without the removed log string
+mkdir -p "$TMP/nbe/usr/sbin" "$TMP/nbe/usr/share/doc/fp5-modemmanager"
+cp "$ROOT/feed/sysext/carry/mm-fp5-no-bearer-event-report.patch" "$TMP/nbe/usr/share/doc/fp5-modemmanager/"
+cp "$ROOT/feed/sysext/carry/ModemManager" "$TMP/nbe/usr/sbin/ModemManager"
+out=$("$CHECK" --tree "$TMP/nbe" --only mm-no-bearer-event-report)
+echo "$out" | grep -q 'OK: mm-no-bearer-event-report' || fail "carry daemon + patch failed no-bearer-event-report: $out"
+# the 21 Nov style daemon (still logs 'got QMI WDS event report') fails even with the patch file shipped
+printf 'sparing IMS bearer %%s\ngot QMI WDS event report\n' > "$TMP/nbe/usr/sbin/ModemManager"
+set +e
+out=$("$CHECK" --tree "$TMP/nbe" --only mm-no-bearer-event-report)
+rc=$?
+set -e
+[ "$rc" = 1 ] || fail "old daemon exit $rc (want 1): $out"
+echo "$out" | grep -q 'MISSING: mm-no-bearer-event-report' || fail "old daemon not named: $out"
+echo "$out" | grep -q 'still contains' || fail "old daemon reason missing: $out"
+# daemon fine but patch file missing
+cp "$ROOT/feed/sysext/carry/ModemManager" "$TMP/nbe/usr/sbin/ModemManager"
+rm -f "$TMP/nbe/usr/share/doc/fp5-modemmanager/mm-fp5-no-bearer-event-report.patch"
+set +e
+out=$("$CHECK" --tree "$TMP/nbe" --only mm-no-bearer-event-report)
+rc=$?
+set -e
+[ "$rc" = 1 ] || fail "missing patch exit $rc (want 1): $out"
+say "mm-no-bearer-event-report needs the patch text and a daemon without the old log string"
 
 # feed hook is present and the script parses
 bash -n "$ROOT/feed/auto/fp5-feed-auto.sh" || fail "fp5-feed-auto.sh syntax"

@@ -14,6 +14,8 @@ mm=$(sha256sum "$CARRY/ModemManager" | awk '{print $1}')
 patch=$(sha256sum "$CARRY/mm-fp5-keep-ims-bearer.patch" | awk '{print $1}')
 grep -q "^$mm usr/sbin/ModemManager " "$ALLOW" || fail "ModemManager sha is not allowlisted"
 grep -q "^$patch usr/share/doc/fp5-modemmanager/mm-fp5-keep-ims-bearer.patch " "$ALLOW" || fail "keep-ims patch sha is not allowlisted"
+nbe=$(sha256sum "$CARRY/mm-fp5-no-bearer-event-report.patch" | awk '{print $1}')
+grep -q "^$nbe usr/share/doc/fp5-modemmanager/mm-fp5-no-bearer-event-report.patch " "$ALLOW" || fail "no-bearer-event-report patch sha is not allowlisted"
 
 old=$TMP/old
 new=$TMP/new

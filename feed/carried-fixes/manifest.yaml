@@ -51,6 +51,34 @@ items:
         contains:
           - "sparing IMS bearer"
 
+  - id: mm-no-bearer-event-report
+    name: "ModemManager does not subscribe bearer WDS event reports"
+    why: "The QMI bearer's WDS Set Event Report subscription makes the modem send an indication to the always-connected IMS bearer client about every 23 s in suspend. Each one is a GLINK interrupt that wakes the AP, so the phone never sleeps deeply and the screen turns on (DES-60)."
+    branch: "fix/mm-no-bearer-event-report"
+    commit: "01793ac"
+    where: "fp5-modemmanager sysext usr/share/doc/fp5-modemmanager/mm-fp5-no-bearer-event-report.patch and usr/sbin/ModemManager (live /usr/sbin/ModemManager)"
+    upstreamable: later
+    upstreamable_reason: "The only consumer of the indication just logs it, so upstream could drop the subscription; no upstream issue is filed yet. Rebase it onto a newer daemon; do not drop the sysext when MM#1110 lands."
+    scope: sysext
+    profiles:
+      - feed
+      - daily
+    required: true
+    status_on_phone_20261207: missing
+    sysext: fp5-modemmanager
+    note: "Two checks, both must pass: the installed patch carries the commit subject, and the daemon no longer has the string 'got QMI WDS event report' (only the removed event_report_indication_cb logs it). A daemon built without the patch, e.g. the 21 Nov fc7239de binary, fails the second check even if the patch file is shipped. The keep-IMS item still gates the spare string; this item does not replace it."
+    checks:
+      - kind: text
+        path: usr/share/doc/fp5-modemmanager/mm-fp5-no-bearer-event-report.patch
+        contains:
+          - "don't enable WDS event report indications"
+      - kind: bytes
+        path: usr/sbin/ModemManager
+        contains:
+          - "sparing IMS bearer"
+        absent:
+          - "got QMI WDS event report"
+
   - id: fp5-frunk-qs
     name: "Frunk Phosh quick setting"
     why: "Tesla frunk control from the lock screen. The plugin is not in upstream Phosh."

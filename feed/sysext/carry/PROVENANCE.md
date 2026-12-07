@@ -2,9 +2,10 @@
 
 | File | sha256 (prefix) | Source |
 |---|---|---|
-| ModemManager | fc7239de… | Debian modemmanager 1.25.95-1 + upstream 9317cbc4 (MM#1110) + local mm-fp5-keep-ims-bearer, built 21 Nov 2026. The 15 Nov binary (e43649ed…, fp5-modemmanager_0.26.1115.1–0.26.1118.1) did not spare the IMS bearer. |
+| ModemManager | 8d30e751… | Debian modemmanager 1.25.95-1 + upstream 9317cbc4 (MM#1110) + local mm-fp5-keep-ims-bearer + local mm-fp5-no-bearer-event-report, built 7 Dec 2026 by feed/sysext/build-mm.sh (debian:sid arm64 cross, libqmi 1.38.0-1, glibc 2.43-8; build-id c28e89a0). Previous: fc7239de… (21 Nov 2026, same without the no-bearer-event-report patch). The same recipe today gives 2bce47d4… for the previous patch set, so the toolchain drifted; only mm-bearer-qmi.c.o's .text differs between the two builds today. The 15 Nov binary (e43649ed…, fp5-modemmanager_0.26.1115.1–0.26.1118.1) did not spare the IMS bearer. |
 | mm-9317cbc4.patch | | the upstream fix applied |
 | mm-fp5-keep-ims-bearer.patch | | Simple.Disconnect("/") skips an IMS bearer (apn-type IMS, APN "ims", or profile-id 2). Explicit disconnect, DeleteBearer and modem disable still drop it. |
+| mm-fp5-no-bearer-event-report.patch | | `src/mm-bearer-qmi.c` only: the QMI bearer no longer enables WDS Set Event Report indications (twelve TLVs) and the event_report_indication_cb handler is gone. Packet Service Status stays. Stops the ~23 s modem wake in suspend (DES-60). Applies after the two patches above. |
 | README.fp5-modemmanager | | template, @V@ = BengalOS VERSION_ID |
 | libphosh-plugin-frunk-quick-setting.so | ce44d0dc… | isyourbrainfoss/waydroid-host-stack fbd3236 `packaging/phosh-frunk-qs` (zig cc, aarch64-linux-gnu.2.36, phosh e4949f0 headers); same file as packaging/fp5-frunk-link/files/ |
 | frunk-quick-setting.plugin, tesla-frunk-symbolic.svg | 3bb16fbe…, 9a688371… | waydroid-host-stack packaging/phosh-frunk-qs |

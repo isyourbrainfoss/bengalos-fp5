@@ -588,6 +588,7 @@ def check_bytes(check, ctx, one_of=False):
     paths = check.get("paths") if one_of else [check.get("path")]
     needles = [str(x) for x in (check.get("contains") or [])]
     warn_needles = [str(x) for x in (check.get("warn_contains") or [])]
+    absent_needles = [str(x) for x in (check.get("absent") or [])]
     tried = []
     unreadable = []
     for rel in paths:
@@ -616,6 +617,12 @@ def check_bytes(check, ctx, one_of=False):
             # Report the payload path from the manifest. The extract directory
             # is temporary and is gone by the time a human reads the line.
             tried.append(f"{rel} lacks {missing[0]!r}" + (f" (+{len(missing)-1})" if len(missing) > 1 else ""))
+            continue
+        # `absent`: the bytes must NOT be present (a removed behaviour: the old
+        # binary still has the string, the patched one does not).
+        present = [n for n in absent_needles if n.encode("utf-8") in data]
+        if present:
+            tried.append(f"{rel} still contains {present[0]!r}" + (f" (+{len(present)-1})" if len(present) > 1 else ""))
             continue
         warn = None
         if warn_needles and not any(n.encode("utf-8") in data for n in warn_needles):
