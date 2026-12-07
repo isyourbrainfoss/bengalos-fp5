@@ -1389,6 +1389,37 @@ items:
         name: fp5-bt-resume-recovery-watch.service
         state: enabled
 
+  - id: bt-capture
+    name: "WCN6750 BT-death diagnostic capture (btmon ring, ftrace, hci_qca dyndbg)"
+    why: "Temporary diagnostic, not a fix. hci0 stops answering the first HCI command after resume (29 Nov, 3 Dec, 5 Dec x2, 7 Dec). Captures a bounded btsnoop, an irq/PM/function ftrace buffer for 99c000.serial and the hci_qca IBS debugfs counters when a command times out, plus hci_qca IBS dynamic debug, to tell the IBS wake path apart from a UART or controller wedge. Never restarts bluetooth, obexd or pipewire."
+    branch: "fix/bt-capture"
+    commit: ""
+    where: "/etc/fp5/bt-capture/{fp5-btmon-rotate,fp5-bt-trace,fp5-bt-snapshot,dyndbg.queries}, /etc/systemd/system/{fp5-btmon,fp5-bt-trace,fp5-bt-snapshot}.service, /etc/modprobe.d/fp5-bt-qca-dyndbg.conf, data in /var/log/fp5-bt (0700)"
+    upstreamable: no
+    upstreamable_reason: "Local diagnostic. Remove once the resume death is understood and fixed."
+    scope: on-device
+    profiles:
+      - daily
+    required: false
+    status_on_phone_20261207: pending
+    note: "Lives in /etc and /var, so an A/B usr update keeps it. Do not systemd-sysext refresh. Remove with uninstall.sh in bluetooth/bt-capture (keeps /var/log/fp5-bt unless KEEP_LOGS=0). The btsnoop holds MACs and possibly PBAP payloads: delete after analysis."
+    checks:
+      - kind: exists
+        path: /etc/fp5/bt-capture/fp5-bt-snapshot
+        executable: true
+      - kind: text
+        path: /etc/fp5/bt-capture/fp5-bt-trace
+        contains:
+          - "qcom_geni_serial_mask_irq_for_suspend"
+          - "device_pm_callback_start"
+      - kind: text
+        path: /etc/systemd/system/fp5-btmon.service
+        contains:
+          - "ExecStart=/etc/fp5/bt-capture/fp5-btmon-rotate"
+      - kind: unit
+        name: fp5-bt-snapshot.service
+        state: enabled
+
   - id: fp5-health
     name: "FP5 health check"
     why: "A user timer runs a read-only check after login and daily, and notifies once when a carried fix is missing or a guard has disabled itself. The 28 Nov PipeWire bump disabled the spa overlay for two days with no signal."

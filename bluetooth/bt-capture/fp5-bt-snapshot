@@ -1,0 +1,53 @@
+#!/bin/sh
+# Watch the kernel log; on a BT command timeout or IRQ disable, save the ftrace buffer,
+# hci_qca IBS debugfs counters and a dmesg tail. Keeps the newest 5 snapshots.
+#   fp5-bt-snapshot            run the watcher (service)
+#   fp5-bt-snapshot --now [x]  take one test snapshot named test-<stamp> (not pruned) and exit
+set -u
+umask 077
+dir=${FP5_BT_DIR:-/var/log/fp5-bt}
+T=${FP5_TRACE_DIR:-/sys/kernel/tracing}
+IBS=${FP5_IBS_DIR:-/sys/kernel/debug/bluetooth/hci0/ibs}
+keep=${FP5_SNAP_KEEP:-5}
+cool=${FP5_SNAP_COOL:-90}
+jc=${FP5_JOURNALCTL:-journalctl}
+PAT='command 0x[0-9a-f]+ tx timeout|Disabling IRQ #[0-9]+|nobody cared'
+mkdir -p "$dir"
+chmod 0700 "$dir"
+
+ibs_dump() {
+    for f in "$IBS"/*; do
+        [ -f "$f" ] && printf '%s=%s\n' "${f##*/}" "$(cat "$f" 2>/dev/null)"
+    done
+}
+
+prune() {
+    ls -1dt "$dir"/snap-* 2>/dev/null | tail -n +$((keep + 1)) | xargs -r rm -rf
+}
+
+take() {
+    out="$dir/$1-$(date +%Y%m%dT%H%M%S)"
+    mkdir -p "$out"
+    { printf 'trigger: %s\n' "$2"; date -Is; cat /proc/uptime; uname -r; } > "$out/trigger.txt"
+    cat "$T/trace" > "$out/trace.txt" 2>/dev/null
+    ibs_dump > "$out/ibs-at-trigger.txt" 2>&1
+    grep -E 'geni|serial' /proc/interrupts > "$out/interrupts.txt" 2>/dev/null
+    dmesg 2>/dev/null | tail -n 400 > "$out/dmesg-tail.txt"
+    ( sleep "${FP5_SNAP_LATE:-10}"; ibs_dump > "$out/ibs-after-late.txt" 2>&1 ) &
+    prune
+}
+
+if [ "${1:-}" = "--now" ]; then
+    take test "manual ${2:-}"
+    wait
+    exit 0
+fi
+
+last=0
+"$jc" -k -f -o cat -n 0 | grep --line-buffered -E "$PAT" | while IFS= read -r line; do
+    now=$(date +%s)
+    # One death logs many timeouts; keep the first snapshot instead of rotating it out.
+    [ $((now - last)) -lt "$cool" ] && continue
+    last=$now
+    take snap "$line"
+done

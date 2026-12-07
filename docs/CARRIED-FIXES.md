@@ -1138,6 +1138,18 @@ are absent.
 - **Check:** (1) The script is executable (last_known sha256 prefix `fd0303e2`) and contains `Retry BT power ON` and `Never unbind hci_uart_qca`. (2) The oneshot unit starts that script with `--check --delay=20`. (3) The systemd-sleep hook contains `--pre-suspend` and `--schedule`. (4) The watch unit is enabled.
 - **Note:** Lives in `/etc` and `/var`, so an A/B usr update keeps it. Do not `systemd-sysext refresh` to install it (that logs the session out). Rate limit state: `/var/lib/fp5-bt-resume-recovery/`. Rollback: `run0 sh /etc/fp5/bt-resume-recovery/rollback.sh`.
 
+### `bt-capture`
+
+- **Name:** WCN6750 BT-death diagnostic capture (btmon ring, ftrace, hci_qca dyndbg)
+- **Why:** Temporary diagnostic, not a fix. hci0 stops answering the first HCI command after resume (29 Nov, 3 Dec, 5 Dec twice, 7 Dec). A bounded btsnoop, a small ftrace buffer (UART IRQ, device PM callbacks, suspend/resume functions) and the `hci_qca` IBS counters are saved when a kernel `command ... tx timeout` appears; `hci_qca` IBS dynamic debug is on. It never restarts `bluetooth`, `obexd` or `pipewire`.
+- **Branch / commit:** `fix/bt-capture` (not merged)
+- **Where:** `/etc/fp5/bt-capture/`, `/etc/systemd/system/fp5-btmon.service`, `fp5-bt-trace.service`, `fp5-bt-snapshot.service`, `/etc/modprobe.d/fp5-bt-qca-dyndbg.conf`; data in `/var/log/fp5-bt` (0700 root)
+- **Upstreamable:** no. Remove when the resume death is fixed.
+- **Scope:** on-device
+- **Required:** no
+- **Phone 2026-12-07:** pending
+- **Note:** Lives in `/etc` and `/var`. The btsnoop holds MACs and possibly PBAP payloads; delete after analysis. Remove: `run0 sh uninstall.sh` from `bluetooth/bt-capture`.
+
 ### `fp5-pstore-ramoops`
 
 - **Name:** Pstore ramoops and PM sleep debug in the FP5 kernel

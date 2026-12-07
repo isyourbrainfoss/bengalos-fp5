@@ -1,0 +1,33 @@
+#!/bin/sh
+# Size-capped btsnoop writer for hci0 (FP5 BT death capture). Keeps the newest N files.
+set -u
+umask 077
+dir=${FP5_BT_DIR:-/var/log/fp5-bt}
+max=${FP5_BT_MAX_BYTES:-8388608}
+keep=${FP5_BT_KEEP:-3}
+poll=${FP5_BT_POLL:-15}
+btmon=${FP5_BTMON:-btmon}
+mkdir -p "$dir"
+chmod 0700 "$dir"
+pid=
+trap '[ -n "$pid" ] && kill "$pid" 2>/dev/null; exit 0' TERM INT
+while :; do
+    # Prune first so that at most $keep files exist once the new one is created.
+    ls -1t "$dir"/hci-*.btsnoop 2>/dev/null | tail -n +"$keep" | xargs -r rm -f
+    name="hci-$(date +%Y%m%dT%H%M%S).btsnoop"
+    # btmon also prints decoded packets on stdout with -w: discard that, keep stderr.
+    "$btmon" -i hci0 -w "$dir/$name" >/dev/null &
+    pid=$!
+    while kill -0 "$pid" 2>/dev/null; do
+        sleep "$poll" &
+        wait $!
+        sz=$(stat -c %s "$dir/$name" 2>/dev/null || echo 0)
+        if [ "$sz" -ge "$max" ]; then
+            kill "$pid" 2>/dev/null
+            break
+        fi
+    done
+    wait "$pid" 2>/dev/null
+    pid=
+    sleep 1
+done

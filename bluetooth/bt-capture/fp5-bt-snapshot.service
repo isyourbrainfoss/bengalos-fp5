@@ -1,0 +1,13 @@
+[Unit]
+Description=Save ftrace and hci_qca IBS counters when a BT command times out
+After=fp5-bt-trace.service
+
+[Service]
+Type=simple
+ExecStart=/etc/fp5/bt-capture/fp5-bt-snapshot
+Restart=always
+RestartSec=2
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

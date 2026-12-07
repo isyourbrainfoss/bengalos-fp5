@@ -1,0 +1,75 @@
+#!/bin/sh
+# Arm / disarm the small ftrace buffer and hci_qca dynamic debug for the WCN6750 capture.
+#   fp5-bt-trace start | stop
+set -u
+umask 077
+T=${FP5_TRACE_DIR:-/sys/kernel/tracing}
+DYN=${FP5_DYNDBG:-/proc/dynamic_debug/control}
+STATE=${FP5_BT_DIR:-/var/log/fp5-bt}/trace-prestate.txt
+QUERIES=/etc/fp5/bt-capture/dyndbg.queries
+EVENTS="irq/irq_handler_entry irq/irq_handler_exit power/device_pm_callback_start power/device_pm_callback_end power/suspend_resume"
+
+warn() { echo "fp5-bt-trace: WARN $*" >&2; }
+w() { printf '%s\n' "$1" > "$2" 2>/dev/null || warn "could not write '$1' to $2"; }
+wa() { printf '%s\n' "$1" >> "$2" 2>/dev/null || warn "could not append '$1' to $2"; }
+
+dyndbg() { # $1 = +p or -p
+    [ -w "$DYN" ] || { warn "no $DYN"; return; }
+    while IFS= read -r q; do
+        [ -n "$q" ] || continue
+        printf '%s\n' "$q $1" > "$DYN" 2>/dev/null || warn "dyndbg '$q $1' failed"
+    done < "$QUERIES"
+}
+
+case "${1:-}" in
+start)
+    [ -d "$T" ] || { echo "fp5-bt-trace: no tracefs at $T" >&2; exit 1; }
+    mkdir -p "$(dirname "$STATE")"
+    if ! grep -q '^ARMED=1' "$STATE" 2>/dev/null; then
+        cur=$(cat "$T/current_tracer"); on=$(cat "$T/tracing_on")
+        if [ "$cur" != nop ] || [ "$on" != 0 ]; then
+            echo "fp5-bt-trace: tracing already in use (tracer=$cur on=$on), not touching it" >&2
+            exit 1
+        fi
+        size=$(cut -d' ' -f1 "$T/buffer_size_kb" | head -1)
+        printf 'ARMED=1\nPRE_BUFFER_KB=%s\n' "$size" > "$STATE"
+    fi
+    irq=$(awk '/qcom_geni_serial_uart1/ { sub(":", "", $1); print $1; exit }' /proc/interrupts)
+    [ -n "$irq" ] || { irq=153; warn "irq lookup failed, using 153"; }
+    w 0 "$T/tracing_on"
+    w nop "$T/current_tracer"
+    w 1024 "$T/buffer_size_kb"
+    w "" "$T/trace"
+    w "irq == $irq" "$T/events/irq/irq_handler_entry/filter"
+    w "irq == $irq" "$T/events/irq/irq_handler_exit/filter"
+    w 'device == "99c000.serial" || device == "serial0-0"' "$T/events/power/device_pm_callback_start/filter"
+    w 'device == "99c000.serial" || device == "serial0-0"' "$T/events/power/device_pm_callback_end/filter"
+    for e in $EVENTS; do w 1 "$T/events/$e/enable"; done
+    w "" "$T/set_ftrace_filter"
+    for f in qcom_geni_serial_suspend qcom_geni_serial_resume qcom_geni_serial_mask_irq_for_suspend; do
+        wa "$f" "$T/set_ftrace_filter"
+    done
+    for f in qca_suspend qca_resume; do wa "$f:mod:hci_uart" "$T/set_ftrace_filter"; done
+    w function "$T/current_tracer"
+    w 1 "$T/tracing_on"
+    dyndbg +p
+    echo "fp5-bt-trace: armed (irq $irq)"
+    ;;
+stop)
+    w 0 "$T/tracing_on"
+    w nop "$T/current_tracer"
+    for e in $EVENTS; do w 0 "$T/events/$e/enable"; done
+    for e in irq/irq_handler_entry irq/irq_handler_exit power/device_pm_callback_start power/device_pm_callback_end; do
+        w 0 "$T/events/$e/filter"
+    done
+    w "" "$T/set_ftrace_filter"
+    w "" "$T/trace"
+    pre=$(sed -n 's/^PRE_BUFFER_KB=//p' "$STATE" 2>/dev/null)
+    [ -n "$pre" ] && w "$pre" "$T/buffer_size_kb"
+    dyndbg -p
+    rm -f "$STATE"
+    echo "fp5-bt-trace: disarmed"
+    ;;
+*)
+    echo "usage: $0 start|stop" >&2; exit 2 ;;
+esac

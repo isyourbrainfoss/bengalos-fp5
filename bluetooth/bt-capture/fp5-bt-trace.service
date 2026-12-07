@@ -1,0 +1,13 @@
+[Unit]
+Description=Small ftrace buffer and hci_qca dyndbg for the WCN6750 capture
+After=sysinit.target
+Before=bluetooth.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/etc/fp5/bt-capture/fp5-bt-trace start
+ExecStop=/etc/fp5/bt-capture/fp5-bt-trace stop
+
+[Install]
+WantedBy=multi-user.target

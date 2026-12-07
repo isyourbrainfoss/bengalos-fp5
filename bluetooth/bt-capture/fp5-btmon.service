@@ -1,0 +1,15 @@
+[Unit]
+Description=Bounded btsnoop of hci0 (WCN6750 resume-death capture)
+After=sysinit.target
+Before=bluetooth.service
+
+[Service]
+Type=simple
+ExecStart=/etc/fp5/bt-capture/fp5-btmon-rotate
+Restart=always
+RestartSec=2
+Nice=10
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=multi-user.target
