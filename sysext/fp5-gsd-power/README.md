@@ -65,10 +65,14 @@ ninja -C build plugins/power/gsd-power
 strip --strip-unneeded --remove-section=.comment plugins/power/gsd-power
 ```
 
-`--libdir=/usr/lib` matches `debian/rules`, so the RUNPATH stays
-`/usr/lib/gnome-settings-daemon-51`. `--as-needed` is the Debian gcc
+`--libdir=/usr/lib` matches `debian/rules`. The ninja binary still has
+RUNPATH `$ORIGIN/../../gnome-settings-daemon`. `meson install`, or
+`patchelf --set-rpath /usr/lib/gnome-settings-daemon-51` before strip,
+is what matches the Debian package. `--as-needed` is the Debian gcc
 default, which is why `libgudev` and `libm` are not NEEDED. Keep
-`.note.gnu.build-id`.
+`.note.gnu.build-id`. Do not ship a binary whose mtime was preserved
+across `cp -a`: ninja will skip the rebuild and the "patched" file is
+still the stock objects.
 
 ## Image
 
@@ -82,7 +86,9 @@ EROFS, compat SB_CHKSUM MTIME, blocksize 12, LZ4 HC, uuid all zeros.
 fp5 sysexts use (`ID`, `VERSION_ID`, `ARCHITECTURE`, `SYSEXT_SCOPE`).
 
 The only executable path is `usr/libexec/gsd-power` (mode 0755).
-`BengalOS-waydroid-sysext` is a full `/usr` and contains the stock binary.
-systemd 262 stacks extensions in reverse version-sort order, so
-`fp5-gsd-power` sits above that image. Nothing else in the 0.26.1205.1 set
-sorts above this name and ships the same path.
+Stock `gsd-power` lives in the base OS `/usr`. It is not in any other
+0.26.1205.1 sysext. `BengalOS-waydroid-sysext` is a GPT image; its EROFS
+at offset 1 MiB does not contain `usr/libexec/gsd-power`. systemd 262
+stacks extensions in reverse version-sort order. `fp5-waydroid-fix`
+sorts above this name and does not ship this path, so it does not hide
+the file.
