@@ -1147,7 +1147,7 @@ are absent.
 - **Upstreamable:** no. Remove when the resume death is fixed.
 - **Scope:** on-device
 - **Required:** no
-- **Phone 2026-12-07:** pending
+- **Phone 2026-12-07:** missing (installer staged, not yet run: phone was locked)
 - **Note:** Lives in `/etc` and `/var`. The btsnoop holds MACs and possibly PBAP payloads; delete after analysis. Remove: `run0 sh uninstall.sh` from `bluetooth/bt-capture`.
 
 ### `fp5-pstore-ramoops`

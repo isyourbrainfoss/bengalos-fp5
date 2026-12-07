@@ -1401,7 +1401,7 @@ items:
     profiles:
       - daily
     required: false
-    status_on_phone_20261207: pending
+    status_on_phone_20261207: missing
     note: "Lives in /etc and /var, so an A/B usr update keeps it. Do not systemd-sysext refresh. Remove with uninstall.sh in bluetooth/bt-capture (keeps /var/log/fp5-bt unless KEEP_LOGS=0). The btsnoop holds MACs and possibly PBAP payloads: delete after analysis."
     checks:
       - kind: exists
