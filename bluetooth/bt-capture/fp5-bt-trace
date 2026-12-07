@@ -27,7 +27,7 @@ start)
     mkdir -p "$(dirname "$STATE")"
     if ! grep -q '^ARMED=1' "$STATE" 2>/dev/null; then
         cur=$(cat "$T/current_tracer"); on=$(cat "$T/tracing_on")
-        if [ "$cur" != nop ] || [ "$on" != 0 ]; then
+        if [ "$cur" != nop ] || [ -n "$(cat $T/set_event)" ]; then
             echo "fp5-bt-trace: tracing already in use (tracer=$cur on=$on), not touching it" >&2
             exit 1
         fi
