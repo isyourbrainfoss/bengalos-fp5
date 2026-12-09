@@ -1,0 +1,41 @@
+Subject: [PATCH] scsi: ufs: core: keep internal commands dispatchable during error handling
+
+scsi: ufs: core: keep internal commands dispatchable during error handling
+
+ufshcd_err_handling_prepare() quiesces the host tag set, and that quiesce
+covers the pseudo SCSI device internal commands are submitted on. RPMB and
+UIC recovery then sit until error handling finishes, so the link never
+recovers.
+
+Unquiesce the pseudo device after the tag set is quiesced, and quiesce it
+again in ufshcd_err_handling_unprepare() before the tag set is released.
+
+Backport of stable 9f6f4840def9 ("scsi: ufs: core: Keep internal commands
+dispatchable during error handling") onto 7.2.8. The two functions match
+that commit; no other hunk from it is required here.
+
+Not on the phone. Test kernel #fp5.4-test1209 only.
+
+---
+diff --git a/drivers/ufs/core/ufshcd.c b/drivers/ufs/core/ufshcd.c
+index 86f49c0522ec..bc33da89af26 100644
+--- a/drivers/ufs/core/ufshcd.c
++++ b/drivers/ufs/core/ufshcd.c
+@@ -6748,11 +6748,17 @@ static void ufshcd_err_handling_prepare(struct ufs_hba *hba)
+ 	}
+ 	/* Wait for ongoing ufshcd_queuecommand() calls to finish. */
+ 	blk_mq_quiesce_tagset(&hba->host->tag_set);
++	/*
++	 * Internal commands are submitted on the pseudo SCSI device. Let them
++	 * through so that the error handler can recover the link.
++	 */
++	blk_mq_unquiesce_queue(hba->host->pseudo_sdev->request_queue);
+ 	cancel_work_sync(&hba->eeh_work);
+ }
+ 
+ static void ufshcd_err_handling_unprepare(struct ufs_hba *hba)
+ {
++	blk_mq_quiesce_queue_nowait(hba->host->pseudo_sdev->request_queue);
+ 	blk_mq_unquiesce_tagset(&hba->host->tag_set);
+ 	ufshcd_release(hba);
+ 	if (ufshcd_is_clkscaling_supported(hba))
