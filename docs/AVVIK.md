@@ -550,3 +550,26 @@ UKI-hovedprofilen har 1124.3-kjørelinjen pluss `pstore.backend=ramoops panic=10
 
 **Vaktliste:** Tapt pstore i 1124.3 er ført som `fp5-pstore-ramoops` på grenen `feat/carried-fixes-guard` (pushet, ikke merget), med config-fragment og DT-patch, så nye kjerner skal ta det med.
 
+
+## 2026-12-11 21:55 — Hjemmemappen ryddet på lab-FP5 og desk: FP5-arbeidsfiler flyttet til ~/fp5-work (Kristian: «ja rydd unna. samme på fp5 med bengalOS. hjemmemappen er ikke ryddig»)
+
+Bare flytting i hjemmemappen (samme filsystem, ingen kopiering). Ingen konfigurasjon, tjenester, sysext, oppstart eller root ble rørt, og ingenting ble startet på nytt. Ingen filer ble slettet på telefonen.
+
+**Telefon (/home/fp5):** 120 elementer flyttet til `~/fp5-work/`:
+- `xfer/` (58): overføringspakker og staging, blant annet `pn/`, `pn.tgz`, `hal-lib64/`, `hal-lib64.tgz` (PostNord/Waydroid BT-HAL 11.12), alle `fp5-xfer*`, `fp5-coverart-staging/`, `fp5-coverart-pbap-staging/`, `install-1124.3/` (2,9 G), `stage-fpnfc/`, `mm-nbe/`, `qtee-quiesce/`, `fp5-qtee-*.raw`.
+- `backups/` (1): `fp5-backup/`.
+- `build/` (5): `fp5-car-hotspot-src/`, `fp5-health-src/`, `fp5-tools/`, `gnss-on-demand/`, `wd/`.
+- `scripts/` (36): `fp5-1122-root*.sh`, `fp5-update-1205.sh`, `fp5-phase2/`, `wd*.sh`, `hs.sh`, `rg.sh`, `w*.sh`, `e.sh`, `f.sh`, `m.sh`, `pf.sh`, `rt.sh`, `t.sh`, `x.sh`, `x-exec-*.sh`.
+- `logs/` (20): `fp5-diag-20261122-cs-volte.txt`, `fp5-incident-2155/`, `fp5-*-freeze-20261201*`, `fp5-suspend-crumbs-20261201*`, `tesla-frunk-log/`, `hs*.log/pcap`, `w*.log`, `=3`, `=3s`, `=3s,`, `=5s`, `System.map-orig`.
+
+Full liste med gammel og ny sti: `~/fp5-work/MOVED-20261211.tsv` på telefonen.
+
+**Eldre stier i dette dokumentet:** Oppføringer over som nevner `/home/fp5/fp5-…`, `~/fp5-…`, `/home/fp5/pn` eller lignende direkte i hjemmemappen, ligger nå under `~/fp5-work/<xfer|backups|build|scripts|logs>/` med samme navn.
+
+**Latt ligge på telefonen:** `~/fp5-assistant/` (brukes av `fp5-grok-term`, `fp5-voice-ask`, `fp5-heavy`); `~/fp5-incident-2210/`, `~/waydroid-bt-diag-20261115-130950Z.txt` og `.txt.logcat.gz` (eid av root, ikke flyttet uten root); `~/pstore-20261205/` (pstore, ikke rørt); `~/phosh-ticket-box/` (medlemskort, brukerdata); `~/Waydroid` (symlink til Waydroid-data); `agent-tools/`, `terminals/` (verktøymapper); vanlige mapper og alle punktmapper. `/var/tmp/hybrid-1210` er ikke rørt.
+
+**Sjekk før flytting:** Ingen systemd-bruker/-system-enhet, drop-in eller `~/.local/bin`-skript peker på de flyttede stiene. `~/pn/install.sh` (allerede kjørt 19:29) nevner `/home/fp5/pn/…`, men tilbakerullingen ligger i `/var/lib/fp5-backup/20261211-postnord-scanrsp/` og bruker ikke `~/pn`. `~/pn.tgz` er identisk med desk-kopien (sha256 `6d0bd8b6…`).
+
+**Desk (/home/kb):** 46 `fp5-*`/`tmp-postnord-hal`-elementer flyttet til `~/fp5-work/` (backups 5, xfer 18 inkl. `tmp-postnord-hal/`, build 11, scripts 10, logs 1, screenshots 1). Slettet: `fp5a–e.out`, tom `fp5-acm-1645.log` og tom `fp5-shots/` (ca. 67 kB). `~/fp5-xfer-phosh-fixes/` ble liggende fordi `src/bengalos-fp5-guard` er et registrert git-worktree for bengalos-fp5. `fp5-work/scripts/fp5-restore-wd.sh` fikk `cd`-stien oppdatert til `~/fp5-work/backups/fp5-waydroid-images-backup-20261102`.
+
+**Tilbake:** Flytt elementene tilbake etter `MOVED-20261211.tsv` (kolonne 2 → kolonne 1).
