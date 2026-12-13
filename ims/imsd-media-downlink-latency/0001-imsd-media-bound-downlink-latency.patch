@@ -1,0 +1,923 @@
+From 56443b60c3fa317fe8b79940c44b3bf1925e25c2 Mon Sep 17 00:00:00 2001
+From: isyourbrainfoss <isyourbrainfoss@proton.me>
+Date: Sun, 13 Dec 2026 15:19:04 +0100
+Subject: [PATCH] imsd-media: bound downlink latency
+
+The play thread writes decoded frames as fast as the pw-play pipe
+accepts them. The kernel default pipe is 64 KiB, 2 s of 16 kHz s16
+mono. Measured on the phone on 13 Dec 2026: the pipe backlog (FIONREAD)
+hit 920 ms within 1 s of pw-play start and stayed at about 1150-1280 ms
+for the whole call. pw-play was on --latency 40ms with no xruns; the
+delay was this pipe plus the play queue. Once both sides run at 1x a
+standing backlog never drains.
+
+Cap the pw-play pipe at one page (F_SETPIPE_SZ; 4 KiB here, which is
+128 ms at 16 kHz and 256 ms at 8 kHz). The pw-record pipe is unchanged.
+The call is best-effort and logged once on failure, including respawns.
+When the play queue stands above 10 frames (~200 ms), drop the oldest
+audio down to 3 and keep telephone-events in order. The next audio
+packet resyncs the playout clock: that jump is not CNG, not `late`, and
+not a second PrimeFrames prime. The first packet still primes.
+
+The write stays blocking. A 20 ms frame is smaller than PIPE_BUF, so
+the kernel writes it atomically; a telephone-event tone can be larger
+and the existing loop already finishes a short write. The page-sized
+pipe plus the queue trim is what bounds the delay (pipe <= 128 ms at
+16 kHz, pw-play ~40 ms, queue <= ~60 ms after a trim and <= ~200 ms
+before one). Shutdown sets stop, wakes the play thread, and joins it
+before closing the pipe or killing the child, so a live reader unblocks
+the in-flight write within a frame and the thread then sees stop. A
+pw-play that is alive but not reading can hold that join; the play side
+already had no stall timeout, and stalled-pw-play handling is not added
+here.
+
+--selftest covers TrimPlayq. tests/Media replays a 1.2 s pw-play stall
+with G.711 and no PipeWire.
+---
+ implementations/media.cpp   | 182 +++++++++++++++++++++++++--
+ tests/Media/Makefile        |  32 +++++
+ tests/Media/README.md       |  26 ++++
+ tests/Media/fake_pw_play.py |  83 +++++++++++++
+ tests/Media/g711.py         |  85 +++++++++++++
+ tests/Media/pw-play         |   4 +
+ tests/Media/rtp_sender.py   |  77 ++++++++++++
+ tests/Media/run.sh          | 239 ++++++++++++++++++++++++++++++++++++
+ 8 files changed, 716 insertions(+), 12 deletions(-)
+ create mode 100644 tests/Media/Makefile
+ create mode 100644 tests/Media/README.md
+ create mode 100755 tests/Media/fake_pw_play.py
+ create mode 100644 tests/Media/g711.py
+ create mode 100755 tests/Media/pw-play
+ create mode 100755 tests/Media/rtp_sender.py
+ create mode 100755 tests/Media/run.sh
+
+diff --git a/implementations/media.cpp b/implementations/media.cpp
+index 9f00676..0441a28 100644
+--- a/implementations/media.cpp
++++ b/implementations/media.cpp
+@@ -22,10 +22,15 @@ Binds the advertised local RTP port, sends uplink frames toward the media
+ gateway, captures the downlink, and — with PLAY=1 — reconstructs the media
+ clock from RTP timestamps so pw-play stays real-time-paced through far-end
+ DTX silence (every missing 20 ms slot is decoded as a NO_DATA frame for
+-CNG/PLC; zeros for G.711). MIC=1 feeds live capture through the
+-encoder. MIC_BACKEND=pw (the default) uses pw-record; MIC_BACKEND=alsa
+-uses arecord. pw-play/pw-record are respawned (100 ms..1 s backoff) when
+-they exit or stall, e.g. across the card profile switch at answer.
++CNG/PLC; zeros for G.711). The pw-play pipe is capped at one page — the
++kernel minimum, 128 ms at 16 kHz s16 mono — and a play queue that stands
++over ~200 ms drops its oldest audio (telephone-events stay, in order). A
++backlog that builds while the sink is linking is discarded instead of
++sitting in the pipe for the rest of the call. MIC=1 feeds live capture
++through the encoder. MIC_BACKEND=pw (the default) uses pw-record;
++MIC_BACKEND=alsa uses arecord. pw-play/pw-record are respawned (100 ms..1 s
++backoff) when they exit or stall, e.g. across the card profile switch at
++answer.
+ 
+ DTMF goes out as RFC 4733 telephone-event packets at the payload type the
+ SDP negotiated for the codec's clock (DTMF_PT; unset = none): stdin is the
+@@ -41,7 +46,7 @@ Usage: imsd-media <local-ip> <rtp-port> <remote-ip> <remote-port> <pt> <secs> <o
+        imsd-media --selftest   (payload pack/depay roundtrip, both formats,
+                                 both AMR codecs; G.711 table roundtrip; the
+                                 telephone-event payload, codes and Q.23
+-                                frequency pairs)
++                                frequency pairs; play-queue trim)
+ Env: CODEC MIC PLAY GAIN PLAY_GAIN AMR_MODE DTX MEDIA_TIMEOUT RTP_DUMP
+ OCTET_ALIGN AUDIO_USER MIC_SRC PCM_DUMP DTMF_PT DTMF_RX_PT MIC_BACKEND
+ MIC_ALSA_DEV
+@@ -472,6 +477,24 @@ struct Child { pid_t pid = -1; int fd = -1; };
+ Child SpawnPw(bool play, bool toChild, int rate) {
+     int pipefd[2];
+     if (pipe2(pipefd, O_CLOEXEC) != 0) return {};
++    // The default pipe is 16 pages (64 KiB): 2 s of 16 kHz s16 mono. pw-play
++    // reads at 1x, so bytes that pile up while the sink is linking never
++    // drain. One page is the smallest size Linux accepts (128 ms at 16 kHz,
++    // 256 ms at 8 kHz). The mic pipe (toChild false) stays at the default.
++    // Best-effort, and on every spawn including respawns: a failure leaves
++    // the default in place.
++    if (toChild) {
++        long page = sysconf(_SC_PAGESIZE);
++        int pipeSz = page > 0 ? static_cast<int>(page) : 4096;
++        if (fcntl(pipefd[1], F_SETPIPE_SZ, pipeSz) < 0) {
++            static bool logged = false;
++            if (!logged) {
++                logged = true;
++                int err = errno;
++                std::println(std::cerr, "imsd-media: play: F_SETPIPE_SZ failed: {}", std::strerror(err));
++            }
++        }
++    }
+     std::vector<std::string> argv;
+     if (geteuid() == 0) {
+         const AudioSession& session = Session();
+@@ -855,12 +878,103 @@ void OnSig(int) { Quit.store(true); }
+ // playout queue item: an audio packet, or (`event`) a telephone-event one
+ struct PktItem { std::uint32_t ts; std::vector<std::uint8_t> payload; bool event = false; };
+ 
++// Drop the oldest audio until `q` is back down to `low`, or only
++// telephone-event items remain. A queue at or below `high` is left alone
++// (a short burst is not a standing backlog). Events stay, in the order they
++// arrived, so a DTMF tone is not discarded with the stale audio in front of
++// it. Returns how many audio items were dropped.
++std::size_t TrimPlayq(std::deque<PktItem>& q, std::size_t high, std::size_t low) {
++    if (q.size() <= high) return 0;
++    std::size_t dropped = 0;
++    std::deque<PktItem> kept;
++    for (auto& item : q) {
++        // q.size() - dropped is how many items are still in the queue. Drop
++        // this audio item while that is still above `low`.
++        if (!item.event && q.size() - dropped > low) {
++            dropped++;
++            continue;
++        }
++        kept.push_back(std::move(item));
++    }
++    q.swap(kept);
++    return dropped;
++}
++
++// Events stay, in order; oldest audio goes first; at or below `high` is a
++// no-op; a queue of only events is not touched even when it is past `high`.
++int TestTrimPlayq() {
++    auto audio = [](std::uint32_t ts) {
++        return PktItem{ts, {static_cast<std::uint8_t>(ts & 0xFF)}, false};
++    };
++    auto event = [](std::uint32_t ts) {
++        return PktItem{ts, {0xEE, static_cast<std::uint8_t>(ts & 0xFF)}, true};
++    };
++    auto fail = [](const char* what) {
++        std::println(std::cerr, "selftest FAIL TrimPlayq {}", what);
++        return 1;
++    };
++    {
++        std::deque<PktItem> q;
++        for (std::uint32_t i = 0; i < 10; i++) q.push_back(audio(i));
++        if (TrimPlayq(q, 10, 3) != 0 || q.size() != 10) return fail("no-op at high");
++        q.pop_back();
++        if (TrimPlayq(q, 10, 3) != 0 || q.size() != 9) return fail("no-op below high");
++    }
++    {
++        std::deque<PktItem> q;
++        q.push_back(audio(1));
++        q.push_back(event(2));
++        q.push_back(audio(3));
++        q.push_back(audio(4));
++        q.push_back(event(5));
++        q.push_back(audio(6));
++        q.push_back(audio(7));
++        // size 7, high 4, low 3: drop the four oldest audio items (1, 3, 4, 6)
++        std::size_t n = TrimPlayq(q, 4, 3);
++        if (n != 4 || q.size() != 3) return fail("drop count");
++        if (!q[0].event || q[0].ts != 2 || q[0].payload.size() != 2 || q[0].payload[1] != 2) return fail("event order");
++        if (!q[1].event || q[1].ts != 5) return fail("second event");
++        if (q[2].event || q[2].ts != 7 || q[2].payload.size() != 1 || q[2].payload[0] != 7) return fail("newest audio");
++    }
++    {
++        std::deque<PktItem> q;
++        for (std::uint32_t i = 0; i < 6; i++) q.push_back(audio(i));
++        if (TrimPlayq(q, 3, 2) != 4 || q.size() != 2) return fail("down to low");
++        if (q[0].ts != 4 || q[1].ts != 5) return fail("oldest audio dropped");
++    }
++    {
++        std::deque<PktItem> q;
++        q.push_back(audio(1));
++        q.push_back(event(10));
++        q.push_back(audio(2));
++        q.push_back(event(11));
++        q.push_back(event(12));
++        q.push_back(event(13));
++        // both audio items go; the four events remain, in order, even though
++        // that is still above `low`
++        std::size_t n = TrimPlayq(q, 2, 1);
++        if (n != 2 || q.size() != 4) return fail("events only");
++        for (std::size_t i = 0; i < q.size(); i++)
++            if (!q[i].event || q[i].ts != 10 + i) return fail("events preserved");
++    }
++    {
++        std::deque<PktItem> q;
++        for (std::uint32_t i = 0; i < 5; i++) q.push_back(event(i));
++        if (TrimPlayq(q, 2, 1) != 0 || q.size() != 5) return fail("only events is a no-op");
++        for (std::uint32_t i = 0; i < 5; i++)
++            if (q[i].ts != i) return fail("only events order");
++    }
++    return 0;
++}
++
+ // --selftest: pack->depay roundtrip of every frame type, both payload
+ // formats, both AMR codecs; G.711 digital zero, idempotence over the whole
+ // 16-bit range, and a 1 kHz sine surviving with the codec's nominal SNR;
+ // the RFC 4733 telephone-event payload bytes, every keypad character's
+-// event code, every event's Q.23 frequency pair and no tone past D.
++// event code, every event's Q.23 frequency pair and no tone past D;
++// play-queue trim (events kept, oldest audio dropped, no-op at/below high).
+ int SelfTest() {
++    if (int rc = TestTrimPlayq()) return rc;
+     for (Codec c : {Codec::AmrWb, Codec::AmrNb}) {
+         for (int ft = 0; ft < 16; ft++) {
+             int bits = AmrBits(c, ft);
+@@ -984,6 +1098,8 @@ int main(int argc, char** argv) {
+     constexpr int PrimeFrames = 8;
+     constexpr int MaxFill = 25;
+     constexpr std::size_t PlayqMax = 256;
++    constexpr std::size_t PlayqHigh = 10;  // ~200 ms; trim when the queue stands above this
++    constexpr std::size_t PlayqLow = 3;    // ~60 ms of audio left after a trim
+ 
+     int sock = socket(Is6(local) ? AF_INET6 : AF_INET, SOCK_DGRAM, 0);
+     if (sock < 0) {
+@@ -1143,6 +1259,7 @@ int main(int argc, char** argv) {
+     std::uint64_t cng = 0;
+     std::uint64_t late = 0;
+     std::uint64_t qdrop = 0;
++    std::uint64_t qtrim = 0;     // audio frames dropped because the queue stood over PlayqHigh
+     std::uint64_t rxDtmf = 0;    // telephone-event packets from the far end
+     std::uint64_t tones = 0;     // events of theirs rendered as a tone
+     std::jthread playThread;
+@@ -1167,6 +1284,11 @@ int main(int argc, char** argv) {
+                     playSpawnAt = std::chrono::steady_clock::now();
+                     std::println(std::cerr, "imsd-media: play: pw-play respawned (#{})", playRespawns);
+                 }
++                // Blocking write, on purpose. A 20 ms frame is smaller than
++                // PIPE_BUF so the kernel writes it atomically; a telephone-event
++                // tone can be larger, and this loop already finishes a short
++                // write. The page-sized pipe plus the playq trim bound the
++                // delay, so a non-blocking write is not what keeps latency down.
+                 std::size_t bytes = pcm.size() * 2;
+                 const char* p = reinterpret_cast<const char*>(pcm.data());
+                 std::size_t off = 0;
+@@ -1204,15 +1326,40 @@ int main(int argc, char** argv) {
+             std::vector<std::int16_t> zero(frameSamples, 0);
+             std::optional<std::uint32_t> expect;
+             std::optional<std::uint32_t> toneTs;   // the event being rendered, by its start stamp
++            // Set when a trim discarded a span. The next audio packet is the
++            // new "now": its timestamp jump is not a gap (no CNG, no `late`,
++            // and not a second prime — expect is already set).
++            bool resync = false;
++            int trimNotices = 0;
+             for (;;) {
+                 PktItem item;
++                std::size_t trimmed = 0;
++                std::size_t queued = 0;
++                bool have = false;
+                 {
+                     std::unique_lock g(qlock);
+                     qcv.wait(g, [&] { return !playq.empty() || stop.load(); });
+                     if (playq.empty()) return;
+-                    item = std::move(playq.front());
+-                    playq.pop_front();
++                    queued = playq.size();
++                    trimmed = TrimPlayq(playq, PlayqHigh, PlayqLow);
++                    if (trimmed > 0) {
++                        qtrim += trimmed;
++                        resync = true;
++                    }
++                    if (!playq.empty()) {
++                        item = std::move(playq.front());
++                        playq.pop_front();
++                        have = true;
++                    } else if (stop.load()) {
++                        return;
++                    }
++                }
++                if (trimmed > 0) {
++                    trimNotices++;
++                    if (trimNotices == 1 || trimNotices % 50 == 0)
++                        std::println(std::cerr, "imsd-media: play: trimmed {} stale frames (queue was {})", trimmed, queued);
+                 }
++                if (!have) continue;
+                 if (item.event) {
+                     // The far end's key press, played as the tone it stands
+                     // for (§2.5.2.2 leaves rendering to the receiver). The
+@@ -1276,7 +1423,15 @@ int main(int argc, char** argv) {
+                 }
+                 if (frames.empty()) continue;
+                 int fill = 0;
+-                if (!expect) {
++                if (resync && expect) {
++                    resync = false;
++                    expect = item.ts;
++                } else if (!expect) {
++                    // First packet of the call. A trim cannot have run yet
++                    // with expect unset in any way that should skip this:
++                    // the prime is the initial cushion, and the page-sized
++                    // pipe simply blocks the write until pw-play reads.
++                    resync = false;
+                     for (int i = 0; i < PrimeFrames; i++)
+                         if (!writePcm(zero)) return;
+                 } else {
+@@ -1443,6 +1598,9 @@ int main(int argc, char** argv) {
+         }
+     }
+ 
++    // Join the play thread before closing its pipe or killing pw-play. A
++    // write blocked on a live reader finishes within a frame; the thread
++    // then sees `stop` and returns. The child is reaped below.
+     stop.store(true);
+     qcv.notify_all();
+     if (ctlThread.joinable()) ctlThread.join();
+@@ -1466,13 +1624,13 @@ int main(int argc, char** argv) {
+     if (std::FILE* sf = std::fopen((std::format("{}.stats", out)).c_str(), "w")) {
+         std::print(sf,
+             "{{\"codec\": \"{}\", \"tx\": {}, \"tx_mic\": {}, \"tx_dtmf\": {}, \"rx\": {}, \"rx_bytes\": {}, "
+-            "\"rx_played\": {}, \"rx_dtmf\": {}, \"tones\": {}, \"cng\": {}, \"late\": {}, \"qdrop\": {}, "
++            "\"rx_played\": {}, \"rx_dtmf\": {}, \"tones\": {}, \"cng\": {}, \"late\": {}, \"qdrop\": {}, \"qtrim\": {}, "
+             "\"first_src\": \"{}\", \"dst\": \"{}:{}\", \"pt\": {}, \"dtmf_pt\": {}, \"dtmf_rx_pt\": {}, \"mic\": {}, "
+             "\"play\": {}, \"amr_mode\": {}, \"media_ended\": {}}}",
+-            CodecName(codec), st.tx, st.txMic, st.txDtmf, rx, rxBytes, rxPlayed, rxDtmf, tones, cng, late, qdrop, firstSrc,
++            CodecName(codec), st.tx, st.txMic, st.txDtmf, rx, rxBytes, rxPlayed, rxDtmf, tones, cng, late, qdrop, qtrim, firstSrc,
+             rIp, rPort, pt, dtmfPt, dtmfRxPt, mic, play, amrMode, mediaEnded);
+         std::fclose(sf);
+     }
+-    std::println("imsd-media: codec={} tx={} tx_mic={} tx_dtmf={} rx={} rx_played={} rx_dtmf={} tones={} cng={} late={} " "qdrop={} rx_bytes={} first_src={} media_ended={}", CodecName(codec), st.tx, st.txMic, st.txDtmf, rx, rxPlayed, rxDtmf, tones, cng, late, qdrop, rxBytes, firstSrc, mediaEnded);
++    std::println("imsd-media: codec={} tx={} tx_mic={} tx_dtmf={} rx={} rx_played={} rx_dtmf={} tones={} cng={} late={} " "qdrop={} qtrim={} rx_bytes={} first_src={} media_ended={}", CodecName(codec), st.tx, st.txMic, st.txDtmf, rx, rxPlayed, rxDtmf, tones, cng, late, qdrop, qtrim, rxBytes, firstSrc, mediaEnded);
+     return mediaEnded ? ExitMediaTimeout : 0;
+ }
+diff --git a/tests/Media/Makefile b/tests/Media/Makefile
+new file mode 100644
+index 0000000..a5ea92a
+--- /dev/null
++++ b/tests/Media/Makefile
+@@ -0,0 +1,32 @@
++# Native x86_64 imsd-media for tests/Media/run.sh.
++# The production aarch64 recipe is the build.Makefile next to the src tree.
++# Run this where clang++-19 and libc++-19's std module are installed
++# (the fp5-imsd-124-builder image, after libc++-19-dev).
++
++CXX ?= clang++-19
++O ?= /tmp/imsd-media-native
++S := $(abspath ../../implementations/media.cpp)
++STD_CPPM ?= /usr/lib/llvm-19/share/libc++/v1/std.cppm
++F := -std=c++26 -fexperimental-library -stdlib=libc++ -O2 -fprebuilt-module-path=$(O)
++
++.PHONY: native check
++native: $(O)/imsd-media
++
++$(O)/std.pcm: $(STD_CPPM)
++	mkdir -p $(O)
++	$(CXX) -std=c++26 -fexperimental-library -stdlib=libc++ -O2 \
++		-Wno-reserved-identifier -Wno-reserved-module-identifier \
++		--precompile $(STD_CPPM) -o $@
++
++$(O)/std.o: $(O)/std.pcm
++	$(CXX) $(F) -c $< -o $@
++
++$(O)/media.o: $(S) $(O)/std.pcm
++	$(CXX) $(F) -c $(S) -o $@
++
++$(O)/imsd-media: $(O)/std.o $(O)/media.o
++	$(CXX) $(F) $^ -ldl -lpthread -o $@
++
++# Pass criteria are the fixed binary's. The original sources fail this.
++check: native
++	./run.sh --binary $(O)/imsd-media --label fixed
+diff --git a/tests/Media/README.md b/tests/Media/README.md
+new file mode 100644
+index 0000000..6df0a74
+--- /dev/null
++++ b/tests/Media/README.md
+@@ -0,0 +1,26 @@
++# Downlink latency regression (pw-play pipe backlog)
++
++Replays the measured stall without PipeWire or a network. `imsd-media` is the
++native x86_64 binary (`make native` in this directory, inside the
++`fp5-imsd-124-builder:trixie` image with `libc++-19-dev` and `python3`). A
++`pw-play` earlier on `PATH` is `fake_pw_play.py`: it does not read for 1.2 s,
++then reads s16 mono at 1x. A sender emits G.711 PCMA at 50 packets/s. Each
++frame's samples carry a sequence number that survives A-law. Age is
++play-time minus send-time, both `CLOCK_MONOTONIC`.
++
++Pass (the fixed binary): pipe capacity 4096 (one page, 256 ms at 8 kHz),
++steady-state age after the first 3 s under 450 ms with no growth over the
++20 s run, the mid-stall telephone-event still rendered (`tones` >= 1), and
++no CNG/zero burst after the trim.
++
++The original binary fails that check. Its default 64 KiB pipe holds the
++~1.2 s stall and the age stays there, because the play thread writes as
++fast as the pipe accepts and nothing drains the standing backlog.
++
++```
++make -C src/tests/Media native O=/tmp/imsd-media-native
++src/tests/Media/run.sh --binary /tmp/imsd-media-native/imsd-media --label fixed
++```
++
++`FAKE_PW_STALL_S` overrides the stall (default 1.2). `AUDIO_USER` is set
++empty so a root build does not try `sudo`.
+diff --git a/tests/Media/fake_pw_play.py b/tests/Media/fake_pw_play.py
+new file mode 100755
+index 0000000..49d424c
+--- /dev/null
++++ b/tests/Media/fake_pw_play.py
+@@ -0,0 +1,83 @@
++#!/usr/bin/env python3
++"""Stand-in for pw-play. imsd-media execs this as `pw-play`.
++
++Does not read stdin for FAKE_PW_STALL_S seconds (the sink-link stall), then
++reads s16 mono at the codec rate, one 20 ms frame at a time. Logs the pipe
++capacity and, for each marked frame, the age since the sender's timestamp.
++"""
++
++import os
++import sys
++import time
++import fcntl
++
++sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
++import g711  # noqa: E402
++
++F_GETPIPE_SZ = 1032
++
++
++def read_exact(n):
++    buf = bytearray()
++    while len(buf) < n:
++        chunk = os.read(0, n - len(buf))
++        if not chunk:
++            return bytes(buf)
++        buf += chunk
++    return bytes(buf)
++
++
++def parse_rate(argv):
++    if "--rate" in argv:
++        return int(argv[argv.index("--rate") + 1])
++    return 8000
++
++
++def main():
++    log_path = os.environ.get("FAKE_PW_LOG")
++    if not log_path:
++        sys.stderr.write("fake pw-play: FAKE_PW_LOG is unset\n")
++        return 2
++    stall = float(os.environ.get("FAKE_PW_STALL_S", "1.2"))
++    rate = parse_rate(sys.argv[1:])
++    frame_samples = rate // 50
++    frame_bytes = frame_samples * 2
++    pipe_sz = fcntl.fcntl(0, F_GETPIPE_SZ)
++    with open(log_path, "w", buffering=1) as log:
++        log.write(f"PIPE_SZ {pipe_sz}\n")
++        log.write(f"STALL_START {time.monotonic():.6f} {stall:.3f}\n")
++        log.flush()
++        if stall > 0:
++            time.sleep(stall)
++        start = time.monotonic()
++        log.write(f"READ_START {start:.6f}\n")
++        period = frame_samples / float(rate)
++        next_t = time.monotonic()
++        frames = 0
++        while True:
++            raw = read_exact(frame_bytes)
++            if len(raw) < frame_bytes:
++                log.write(f"EOF {time.monotonic():.6f} short={len(raw)} frames={frames}\n")
++                break
++            now = time.monotonic()
++            samples = list(memoryview(raw).cast("h"))
++            kind = g711.decode_frame(samples)
++            if kind == "zero":
++                log.write(f"ZERO {now:.6f}\n")
++            elif kind == "other":
++                log.write(f"OTHER {now:.6f}\n")
++            else:
++                log.write(f"PLAY {kind} {now:.6f}\n")
++            frames += 1
++            next_t += period
++            delay = next_t - time.monotonic()
++            if delay > 0:
++                time.sleep(delay)
++    return 0
++
++
++if __name__ == "__main__":
++    try:
++        sys.exit(main())
++    except BrokenPipeError:
++        sys.exit(0)
+diff --git a/tests/Media/g711.py b/tests/Media/g711.py
+new file mode 100644
+index 0000000..4a35c86
+--- /dev/null
++++ b/tests/Media/g711.py
+@@ -0,0 +1,85 @@
++# A-law matching implementations/media.cpp (LinearToAlaw / AlawToLinear).
++# Idempotent on the codepoint: encode(decode(byte)) == byte. Decode of the
++# digital-zero byte 0xD5 is the linear value 8, not 0; a run of int16 zeros
++# is the play thread's CNG/prime fill, not A-law silence.
++
++_ENDS = (0x1F, 0x3F, 0x7F, 0xFF, 0x1FF, 0x3FF, 0x7FF, 0xFFF)
++
++
++def _segment(val):
++    for i, end in enumerate(_ENDS):
++        if val <= end:
++            return i
++    return len(_ENDS)
++
++
++def linear_to_alaw(pcm):
++    pcm = int(pcm)
++    if pcm >= 32768:
++        pcm -= 65536
++    val = pcm >> 3
++    mask = 0xD5
++    if val < 0:
++        mask = 0x55
++        val = -val - 1
++    seg = _segment(val)
++    if seg >= 8:
++        return (0x7F ^ mask) & 0xFF
++    aval = seg << 4
++    aval |= (val >> 1) & 0x0F if seg < 2 else (val >> seg) & 0x0F
++    return (aval ^ mask) & 0xFF
++
++
++def alaw_to_linear(a):
++    a = (a ^ 0x55) & 0xFF
++    t = (a & 0x0F) << 4
++    seg = (a & 0x70) >> 4
++    if seg == 0:
++        t += 8
++    elif seg == 1:
++        t += 0x108
++    else:
++        t = (t + 0x108) << (seg - 1)
++    return t if (a & 0x80) else -t
++
++
++def codepoint(byte):
++    """Linear sample that encodes back to `byte`."""
++    return alaw_to_linear(byte)
++
++
++# Frame layout (160 samples at 8 kHz, one 20 ms RTP frame):
++#   [0] magic 0xA5, [1] magic 0x5A, [2] seq hi, [3] seq lo, [4:] filler.
++MAGIC0 = 0xA5
++MAGIC1 = 0x5A
++FILL = 0x34
++
++
++def frame_samples(seq):
++    samples = [codepoint(FILL)] * 160
++    samples[0] = codepoint(MAGIC0)
++    samples[1] = codepoint(MAGIC1)
++    samples[2] = codepoint((seq >> 8) & 0xFF)
++    samples[3] = codepoint(seq & 0xFF)
++    return samples
++
++
++def frame_payload(seq):
++    return bytes(linear_to_alaw(s) for s in frame_samples(seq))
++
++
++def decode_frame(samples):
++    """Return seq, or None if this is not a marked audio frame.
++
++    `samples` is 160 ints. All-zero is reported as the string 'zero'.
++    Anything else that is not the marker is 'other' (a rendered telephone-event).
++    """
++    if all(s == 0 for s in samples):
++        return "zero"
++    b0 = linear_to_alaw(samples[0]) & 0xFF
++    b1 = linear_to_alaw(samples[1]) & 0xFF
++    if b0 == MAGIC0 and b1 == MAGIC1:
++        b2 = linear_to_alaw(samples[2]) & 0xFF
++        b3 = linear_to_alaw(samples[3]) & 0xFF
++        return (b2 << 8) | b3
++    return "other"
+diff --git a/tests/Media/pw-play b/tests/Media/pw-play
+new file mode 100755
+index 0000000..b3a4370
+--- /dev/null
++++ b/tests/Media/pw-play
+@@ -0,0 +1,4 @@
++#!/bin/sh
++# On PATH ahead of any real pw-play. imsd-media execvp's this by name.
++HERE=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
++exec python3 "$HERE/fake_pw_play.py" "$@"
+diff --git a/tests/Media/rtp_sender.py b/tests/Media/rtp_sender.py
+new file mode 100755
+index 0000000..39440b0
+--- /dev/null
++++ b/tests/Media/rtp_sender.py
+@@ -0,0 +1,77 @@
++#!/usr/bin/env python3
++"""Send G.711 PCMA RTP at 50 packets/s into imsd-media, plus one telephone-event.
++
++Each audio frame's PCM carries a sequence number that survives A-law (see
++g711.py). One telephone-event is inserted mid-stall so a queue trim has to
++keep it. Send times are CLOCK_MONOTONIC, the same clock fake_pw_play uses.
++"""
++
++import os
++import socket
++import struct
++import sys
++import time
++
++sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
++import g711  # noqa: E402
++
++# Replaces audio frame 40 (t = 0.8 s), inside the ~1.2 s stall, with a
++# timestamp on the audio clock so a normal playout has no gap around it.
++EVENT_SEQ = 40
++EVENT_TS = EVENT_SEQ * 160
++EVENT_PT = 101
++AUDIO_PT = 8
++DUR = 160  # one 20 ms slot
++
++
++def rtp(seq, ts, pt, payload, marker=False):
++    b1 = (0x80 if marker else 0) | (pt & 0x7F)
++    hdr = struct.pack("!BBHII", 0x80, b1, seq & 0xFFFF, ts & 0xFFFFFFFF, 0x11223344)
++    return hdr + payload
++
++
++def main():
++    if len(sys.argv) != 6:
++        sys.stderr.write("usage: rtp_sender.py host rtp_port sink_port seconds log\n")
++        return 2
++    host = sys.argv[1]
++    rtp_port = int(sys.argv[2])
++    sink_port = int(sys.argv[3])
++    seconds = float(sys.argv[4])
++    log_path = sys.argv[5]
++    frames = int(seconds * 50)
++
++    sink = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
++    sink.bind((host, sink_port))
++    out = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
++    dest = (host, rtp_port)
++
++    next_t = time.monotonic()
++    rtp_seq = 1000
++    with open(log_path, "w", buffering=1) as log:
++        log.write(f"T0 {next_t:.6f}\n")
++        for seq in range(frames):
++            ts = seq * 160
++            now = time.monotonic()
++            if seq == EVENT_SEQ:
++                payload = bytes((5, 0x0A, (DUR >> 8) & 0xFF, DUR & 0xFF))
++                out.sendto(rtp(rtp_seq, EVENT_TS, EVENT_PT, payload, marker=True), dest)
++                log.write(f"DTMF {seq} {now:.6f} ts={EVENT_TS}\n")
++            else:
++                out.sendto(rtp(rtp_seq, ts, AUDIO_PT, g711.frame_payload(seq)), dest)
++                log.write(f"SEND {seq} {now:.6f}\n")
++            rtp_seq = (rtp_seq + 1) & 0xFFFF
++            next_t += 0.020
++            delay = next_t - time.monotonic()
++            if delay > 0:
++                time.sleep(delay)
++        log.write(f"DONE {time.monotonic():.6f} frames={frames}\n")
++    # Keep the sink open briefly so the last uplink silence packets land.
++    time.sleep(0.5)
++    sink.close()
++    out.close()
++    return 0
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+diff --git a/tests/Media/run.sh b/tests/Media/run.sh
+new file mode 100755
+index 0000000..c6d4834
+--- /dev/null
++++ b/tests/Media/run.sh
+@@ -0,0 +1,239 @@
++#!/bin/bash
++# Replay the pw-play stall against one imsd-media binary. No PipeWire, no network.
++#
++# Pass criteria (the fixed binary):
++#   pipe capacity is one page (4096), steady-state play age after 3 s stays
++#   under 450 ms and does not grow, a telephone-event sent mid-stall is
++#   rendered, and the trim does not CNG-fill the dropped span.
++# The original binary fails this: the default 64 KiB pipe keeps a standing
++# age of about 1.2 s.
++#
++# Usage: run.sh --binary PATH --label fixed|legacy [--workdir DIR]
++set -euo pipefail
++
++BIN=""
++LABEL="run"
++WORKDIR=""
++while [ $# -gt 0 ]; do
++    case "$1" in
++        --binary) BIN=$2; shift 2 ;;
++        --label) LABEL=$2; shift 2 ;;
++        --workdir) WORKDIR=$2; shift 2 ;;
++        *) echo "unknown arg: $1" >&2; exit 2 ;;
++    esac
++done
++if [ -z "$BIN" ] || [ ! -x "$BIN" ]; then
++    echo "run.sh: --binary must be an executable imsd-media" >&2
++    exit 2
++fi
++
++HERE=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
++WORKDIR=${WORKDIR:-$(mktemp -d "/tmp/imsd-media-latency-${LABEL}.XXXXXX")}
++mkdir -p "$WORKDIR"
++echo "workdir $WORKDIR"
++
++# Codec self-check before spending 20 s on a bad A-law port.
++python3 -c '
++import sys
++sys.path.insert(0, "'"$HERE"'")
++import g711
++assert g711.linear_to_alaw(0) == 0xD5, g711.linear_to_alaw(0)
++assert g711.alaw_to_linear(0xD5) == 8
++for b in range(256):
++    s = g711.alaw_to_linear(b)
++    if g711.linear_to_alaw(s) != b:
++        raise SystemExit(f"A-law not idempotent at {b:#x}")
++    samples = g711.frame_samples(1000 + b)
++    payload = g711.frame_payload(1000 + b)
++    back = [g711.alaw_to_linear(x) for x in payload]
++    if g711.decode_frame(back) != 1000 + b:
++        raise SystemExit("frame marker did not round-trip")
++print("g711 roundtrip ok")
++'
++
++RTP_PORT=$((20000 + RANDOM % 20000))
++SINK_PORT=$((RTP_PORT + 1))
++# Avoid the rare collision with something already bound.
++if [ "$SINK_PORT" -gt 65535 ]; then SINK_PORT=$((RTP_PORT - 1)); fi
++
++export PATH="$HERE:$PATH"
++export FAKE_PW_LOG="$WORKDIR/pw.log"
++export FAKE_PW_STALL_S="${FAKE_PW_STALL_S:-1.2}"
++export AUDIO_USER=""
++export CODEC=PCMA
++export PLAY=1
++export PCM_DUMP=1
++export MIC=0
++export DTMF_PT=101
++export DTMF_RX_PT=101
++export MEDIA_TIMEOUT=30
++unset MIC_SRC || true
++
++OUT="$WORKDIR/call"
++MEDIA_LOG="$WORKDIR/media.log"
++SEND_LOG="$WORKDIR/send.log"
++
++cleanup() {
++    if [ -n "${MEDIA_PID:-}" ] && kill -0 "$MEDIA_PID" 2>/dev/null; then
++        kill -TERM "$MEDIA_PID" 2>/dev/null || true
++        pkill -TERM -P "$MEDIA_PID" 2>/dev/null || true
++        wait "$MEDIA_PID" 2>/dev/null || true
++    fi
++}
++trap cleanup EXIT
++
++# Hold stdin open: a closed stdin ends the control reader, which is fine,
++# but a live pipe matches the way the daemon drives the leg. One subshell
++# so shutdown can signal the writer and imsd-media together.
++(
++    python3 -c 'import time; time.sleep(90)' | "$BIN" 127.0.0.1 "$RTP_PORT" 127.0.0.1 "$SINK_PORT" 8 23 "$OUT"
++) >"$MEDIA_LOG" 2>&1 &
++MEDIA_PID=$!
++
++python3 - <<PY
++import time
++port = ${RTP_PORT}
++hexport = f"{port:04X}"
++for _ in range(100):
++    with open("/proc/net/udp") as f:
++        for line in f:
++            cols = line.split()
++            if len(cols) > 1 and cols[1].upper().endswith(":" + hexport):
++                raise SystemExit(0)
++    time.sleep(0.02)
++raise SystemExit("imsd-media did not bind UDP port")
++PY
++
++python3 "$HERE/rtp_sender.py" 127.0.0.1 "$RTP_PORT" "$SINK_PORT" 20 "$SEND_LOG"
++
++# secs=23; give shutdown a moment after the sender stops.
++wait_ok=0
++for _ in $(seq 1 80); do
++    if ! kill -0 "$MEDIA_PID" 2>/dev/null; then
++        wait_ok=1
++        break
++    fi
++    sleep 0.25
++done
++set +e
++wait "$MEDIA_PID"
++MEDIA_RC=$?
++set -e
++MEDIA_PID=""
++echo "imsd-media exit $MEDIA_RC"
++
++python3 - "$LABEL" "$WORKDIR" "$SEND_LOG" "$FAKE_PW_LOG" "$MEDIA_LOG" <<'PY'
++import statistics
++import sys
++
++label, work, send_path, play_path, media_path = sys.argv[1:]
++
++sends = {}
++t0 = None
++with open(send_path) as f:
++    for line in f:
++        parts = line.split()
++        if not parts:
++            continue
++        if parts[0] == "T0":
++            t0 = float(parts[1])
++        elif parts[0] == "SEND":
++            sends[int(parts[1])] = float(parts[2])
++            if t0 is None:
++                t0 = float(parts[2])
++
++pipe_sz = None
++plays = []  # (seq, play_time, age)
++zeros_after = 0
++others = 0
++seen_play = False
++with open(play_path) as f:
++    for line in f:
++        parts = line.split()
++        if not parts:
++            continue
++        if parts[0] == "PIPE_SZ":
++            pipe_sz = int(parts[1])
++        elif parts[0] == "PLAY":
++            seq = int(parts[1])
++            now = float(parts[2])
++            if seq not in sends:
++                continue
++            age = now - sends[seq]
++            plays.append((seq, now, age))
++            seen_play = True
++        elif parts[0] == "ZERO" and seen_play:
++            zeros_after += 1
++        elif parts[0] == "OTHER":
++            others += 1
++
++text = open(media_path, errors="replace").read()
++
++def field(name):
++    key = name + "="
++    for token in text.replace(",", " ").split():
++        if token.startswith(key):
++            try:
++                return int(token.split("=", 1)[1])
++            except ValueError:
++                return None
++    return None
++
++qtrim = field("qtrim")
++tones = field("tones")
++cng = field("cng")
++late = field("late")
++qdrop = field("qdrop")
++
++steady = [p for p in plays if t0 is not None and p[1] >= t0 + 3.0]
++early = [p[2] for p in steady if p[1] < t0 + 8.0]
++late_w = [p[2] for p in plays if t0 is not None and p[1] >= t0 + 14.0]
++
++def ms(x):
++    return None if x is None else round(x * 1000.0, 1)
++
++def med(xs):
++    return statistics.median(xs) if xs else None
++
++steady_ages = [p[2] for p in steady]
++max_age = max(steady_ages) if steady_ages else None
++med_age = med(steady_ages)
++early_med = med(early)
++late_med = med(late_w)
++growth = None if early_med is None or late_med is None else late_med - early_med
++
++print(
++    f"SUMMARY label={label} pipe={pipe_sz} plays={len(plays)} steady={len(steady)} "
++    f"steady_max_ms={ms(max_age)} steady_med_ms={ms(med_age)} "
++    f"early_med_ms={ms(early_med)} late_med_ms={ms(late_med)} growth_ms={ms(growth)} "
++    f"zeros_after={zeros_after} others={others} tones={tones} cng={cng} late={late} "
++    f"qdrop={qdrop} qtrim={qtrim}"
++)
++
++problems = []
++if pipe_sz != 4096:
++    problems.append(f"pipe size {pipe_sz} != 4096")
++if len(steady) < 200:
++    problems.append(f"only {len(steady)} steady frames")
++if max_age is None or max_age >= 0.450:
++    problems.append(f"steady max age {ms(max_age)} ms >= 450")
++if growth is None or growth > 0.080:
++    problems.append(f"age growth {ms(growth)} ms")
++if zeros_after > 2:
++    problems.append(f"{zeros_after} zero frames after the first audio")
++if tones is None or tones < 1:
++    problems.append(f"tones={tones}")
++if others < 1:
++    problems.append(f"telephone-event PCM frames={others}")
++if cng is None or cng > 2:
++    problems.append(f"cng={cng}")
++if late is None or late > 2:
++    problems.append(f"late={late}")
++if qtrim is None or qtrim < 1:
++    problems.append(f"qtrim={qtrim}")
++
++if problems:
++    print("FAIL " + "; ".join(problems))
++    sys.exit(1)
++print("PASS")
++PY
+-- 
+2.56.1
+

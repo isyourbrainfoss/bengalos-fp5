@@ -429,8 +429,21 @@ is absent from the raw set.
 - **Scope:** on-device (checked by --online, and by --all-scopes)
 - **Required:** yes
 - **Phone 2026-11-26:** present
-- **Check:** (1) `/opt/fp5-imsd/bin/imsd` is a regular file, executable; sha256 prefix `e858ed86` is last_known and only warns. (2) `/opt/fp5-imsd/bin/imsd-ofonod` is a regular file, executable; sha256 prefix `d4448237` is last_known and only warns. (3) `/opt/fp5-imsd/bin/imsd-pcscf` is a regular file, executable; sha256 prefix `30cf604e` is last_known and only warns. (4) `/opt/fp5-imsd/bin/imsd-dialerd` is a regular file, executable; sha256 prefix `1a31b0f5` is last_known and only warns. (5) `/opt/fp5-imsd/bin/imsd-media` is a regular file, executable; sha256 prefix `a1eb00dc` is last_known and only warns.
+- **Check:** (1) `/opt/fp5-imsd/bin/imsd` is a regular file, executable; sha256 prefix `e858ed86` is last_known and only warns. (2) `/opt/fp5-imsd/bin/imsd-ofonod` is a regular file, executable; sha256 prefix `d4448237` is last_known and only warns. (3) `/opt/fp5-imsd/bin/imsd-pcscf` is a regular file, executable; sha256 prefix `30cf604e` is last_known and only warns. (4) `/opt/fp5-imsd/bin/imsd-dialerd` is a regular file, executable; sha256 prefix `1a31b0f5` is last_known and only warns. (5) `/opt/fp5-imsd/bin/imsd-media` is a regular file, executable; sha256 prefix `eb4d60dd` is last_known and only warns (was `a1eb00dc`, the 16 Nov build, until `imsd-media-downlink-latency` was installed 13 Dec 2026).
 - **Note:** Not in this git. Installed from the imsd tree.
+
+### `imsd-media-downlink-latency`
+
+- **Name:** imsd-media bounds the downlink backlog
+- **Why:** The pw-play pipe (64 KiB, 2 s) filled while the sink linked at answer and never drained: 1.15-1.28 s one-way downlink delay in every call (measured 13 Dec 2026). The pipe is capped to one page and the play queue is trimmed.
+- **Branch / commit:** `fix/downlink-latency-cap` `56443b6` in the imsd tree (patch in `ims/imsd-media-downlink-latency/`)
+- **Where:** /opt/fp5-imsd/bin/imsd-media (no restart; imsd execs it per call)
+- **Upstreamable:** later. The change is generic to imsd-media's pw-play pipe; upstream is Catcrafts/imsd.
+- **Scope:** on-device (checked by --online, and by --all-scopes)
+- **Required:** yes
+- **Phone 2026-12-13:** present
+- **Check:** `/opt/fp5-imsd/bin/imsd-media` is a regular file, executable; sha256 prefix `eb4d60dd` is last_known and only warns (the 16 Nov build was `a1eb00dc`).
+- **Note:** Installed on the lab phone 13 Dec 2026 15:33 (Europe/Oslo): `/opt/fp5-imsd/bin/imsd-media` sha256 `eb4d60dd0d51500e0ee391bfdbbdc72d3f2acc26f11ae419d491955d88ea7700` (was `a1eb00dc...`). No restart (imsd execs it per call). Verified in a live call 15:34: calllat avg 111 ms, max 120 ms (previously 1150-1280 ms). Merged to main on Kristian's say (13.12 15:35, DES-7). Backup `/var/lib/fp5-backup/imsd-media-20261213-1535/`; rollback: `run0 sh ~/fp5-work/scripts/rollback-imsd-media-20261213-1535.sh`.
 
 ### `ims-kernel-guard`
 

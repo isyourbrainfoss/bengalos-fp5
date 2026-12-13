@@ -208,7 +208,7 @@ out=$("$CHECK" --tree "$D" --version 0.26.1124.3 --kernel-uname '7.2.8-sc7280-fp
 echo "$out" | grep -q 'MISSING:' && fail "daily fixture failed: $out"
 echo "$out" | grep -q 'SKIP: fp5-volte-modules' || fail "daily fixture did not skip volte"
 echo "$out" | grep -q 'SKIP: fp5-geni-suspend-irq-image — uki not given' || fail "daily fixture did not skip geni image: $out"
-echo "$out" | grep -q 'SUMMARY: required=55 passed=11 missing=0 skipped=44' || fail "daily summary: $out"
+echo "$out" | grep -q 'SUMMARY: required=56 passed=11 missing=0 skipped=45' || fail "daily summary: $out"
 echo "$out" | grep -q 'WARN: fp5-gnome-calls-prefer-ims' || fail "expected warn for imsd origin name: $out"
 say "daily fixture passes with volte skipped"
 
