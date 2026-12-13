@@ -326,7 +326,7 @@ items:
       - kind: exists
         path: /opt/fp5-imsd/bin/imsd-media
         executable: true
-        last_known_sha256_prefix: "a1eb00dc"
+        last_known_sha256_prefix: "eb4d60dd"
 
   - id: imsd-media-downlink-latency
     name: "imsd-media bounds the downlink backlog"
@@ -338,8 +338,8 @@ items:
     upstreamable_reason: "Generic to imsd-media's pw-play pipe; upstream is Catcrafts/imsd."
     scope: on-device
     required: true
-    status_on_phone_20261213: missing
-    note: "Land after the install ran. Patch in ims/imsd-media-downlink-latency/. Rollback /var/lib/fp5-backup/imsd-media-20261213-1535/rollback.sh."
+    status_on_phone_20261213: present
+    note: "Installed on the lab phone 13 Dec 2026 15:33 (Europe/Oslo): /opt/fp5-imsd/bin/imsd-media sha256 eb4d60dd0d51500e0ee391bfdbbdc72d3f2acc26f11ae419d491955d88ea7700 (was a1eb00dc...). No restart (imsd execs it per call). Verified in a live call 15:34: calllat avg 111 ms, max 120 ms (previously 1150-1280 ms). Merged to main on Kristian's say (13.12 15:35, DES-7). Patch in ims/imsd-media-downlink-latency/. Backup /var/lib/fp5-backup/imsd-media-20261213-1535/; rollback: run0 sh ~/fp5-work/scripts/rollback-imsd-media-20261213-1535.sh."
     checks:
       - kind: exists
         path: /opt/fp5-imsd/bin/imsd-media
