@@ -432,6 +432,19 @@ is absent from the raw set.
 - **Check:** (1) `/opt/fp5-imsd/bin/imsd` is a regular file, executable; sha256 prefix `e858ed86` is last_known and only warns. (2) `/opt/fp5-imsd/bin/imsd-ofonod` is a regular file, executable; sha256 prefix `d4448237` is last_known and only warns. (3) `/opt/fp5-imsd/bin/imsd-pcscf` is a regular file, executable; sha256 prefix `30cf604e` is last_known and only warns. (4) `/opt/fp5-imsd/bin/imsd-dialerd` is a regular file, executable; sha256 prefix `1a31b0f5` is last_known and only warns. (5) `/opt/fp5-imsd/bin/imsd-media` is a regular file, executable; sha256 prefix `a1eb00dc` is last_known and only warns.
 - **Note:** Not in this git. Installed from the imsd tree.
 
+### `imsd-media-downlink-latency`
+
+- **Name:** imsd-media bounds the downlink backlog
+- **Why:** The pw-play pipe (64 KiB, 2 s) filled while the sink linked at answer and never drained: 1.15-1.28 s one-way downlink delay in every call (measured 13 Dec 2026). The pipe is capped to one page and the play queue is trimmed.
+- **Branch / commit:** `fix/downlink-latency-cap` `56443b6` in the imsd tree (patch in `ims/imsd-media-downlink-latency/`)
+- **Where:** /opt/fp5-imsd/bin/imsd-media (no restart; imsd execs it per call)
+- **Upstreamable:** later. The change is generic to imsd-media's pw-play pipe; upstream is Catcrafts/imsd.
+- **Scope:** on-device (checked by --online, and by --all-scopes)
+- **Required:** yes
+- **Phone 2026-12-13:** missing
+- **Check:** `/opt/fp5-imsd/bin/imsd-media` is a regular file, executable; sha256 prefix `eb4d60dd` is last_known and only warns (the 16 Nov build was `a1eb00dc`).
+- **Note:** Staged in `~/fp5-work/xfer/imsd-media-20261213-1535/` on the phone, not installed yet. Land this entry only after the install ran (`run0 sh ~/fp5-work/scripts/install-imsd-media-20261213-1535.sh`). Rollback: `/var/lib/fp5-backup/imsd-media-20261213-1535/rollback.sh`.
+
 ### `ims-kernel-guard`
 
 - **Name:** imsd ownership allows the fp5+ kernel uname
